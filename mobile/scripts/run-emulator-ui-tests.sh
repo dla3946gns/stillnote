@@ -67,6 +67,22 @@ dark_exit=$?
 if [[ "$dark_exit" -ne 0 ]]; then save_failure_artifacts dark || exit 1; fi
 echo "::endgroup::"
 
+# Keep memory samples in the existing emulator QA artifact, including on failure.
+mkdir -p androidApp/build/qa-failure-artifacts
+memory_report="androidApp/build/qa-failure-artifacts/process-memory.txt"
+adb logcat -d -v brief -s AJNotesMemoryQA:I '*:S' > "$memory_report" || exit 1
+cat "$memory_report"
+if [[ "$light_exit" -eq 0 && "$dark_exit" -eq 0 ]]; then
+    for theme in light dark; do
+        for cycles in 0 5 10 15 20; do
+            if ! grep -q "theme=$theme cycles=$cycles pss_kib=" "$memory_report"; then
+                echo "::error::Missing process memory sample ($theme, cycles=$cycles)"
+                exit 1
+            fi
+        done
+    done
+fi
+
 # MediaStore screenshots survive test-runner uninstall/reinstall cycles.
 mkdir -p androidApp/build/qa-screenshots
 if ! adb pull /sdcard/Pictures/StillnoteQA/. androidApp/build/qa-screenshots/; then
