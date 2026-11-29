@@ -150,6 +150,32 @@ fun StillnoteApp(
         if (target != NotesDestination.Search) store.setQuery("")
         destination = target
     }
+    val messagePanel: @Composable () -> Unit = {
+        val message = model.platformMessage ?: state.message
+        if (message != null) {
+            Snackbar(
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp).testTag("notes-snackbar").semantics { liveRegion = LiveRegionMode.Polite },
+                dismissAction = {
+                    TextButton(onClick = {
+                        model.platformMessage = null
+                        store.clearMessage()
+                    }) { Text("닫기", color = MaterialTheme.colorScheme.inversePrimary) }
+                },
+                action = {
+                    if (model.platformMessage == null && state.canUndoDelete) {
+                        TextButton(onClick = { requestAction { store.undoDelete() } }, enabled = !state.saveFailed) {
+                            Text("삭제 취소", color = MaterialTheme.colorScheme.inversePrimary)
+                        }
+                    } else {
+                        TextButton(onClick = {
+                            model.platformMessage = null
+                            store.clearMessage()
+                        }) { Text("확인", color = MaterialTheme.colorScheme.inversePrimary) }
+                    }
+                }
+            ) { Text(message) }
+        }
+    }
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
         contentWindowInsets = WindowInsets.safeDrawing,
@@ -177,90 +203,70 @@ fun StillnoteApp(
                         navigate(NotesDestination.Home)
                     }
                 }
-                Row(Modifier.fillMaxSize()) {
-                    if (wide || state.activeNote == null) {
-                        NotesList(
-                            state = state,
-                            modifier = if (wide) Modifier.width(320.dp) else Modifier.weight(1f),
-                            destination = destination,
-                            onNavigate = ::navigate,
-                            onQuery = { store.setQuery(it) },
-                            onPinnedOnly = { store.setPinnedOnly(it) },
-                            onSelect = { id ->
-                                if (id != state.activeNote?.id) requestAction { store.selectNote(id) }
-                            },
-                            onCreate = { requestAction { store.createNote() } },
-                            onExportBackup = onExportBackup,
-                            onImportBackup = { requestAction(onImportBackup) },
-                            onOpenPrivacyPolicy = { requestAction { showPrivacyPolicy = true } }
-                        )
-                    }
-                    if (wide) VerticalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-                    if (wide || state.activeNote != null) {
-                        Surface(Modifier.weight(1f).fillMaxHeight(), color = MaterialTheme.colorScheme.surface) {
-                            if (note == null || editorFields == null) {
-                                EmptyEditor(canCreate = !state.loadFailed && !state.saveFailed) { store.createNote() }
-                            } else {
-                                key(note.id) {
-                                    NoteEditor(
-                                        note = note,
-                                        fields = editorFields,
-                                        state = state,
-                                        showBack = !wide,
-                                        onBack = { requestAction { store.closeNote() } },
-                                        onSave = {
-                                            syncDraft()
-                                            if (store.saveNote()) store.closeNote()
-                                        },
-                                        onCancel = {
-                                            store.cancelEdit()
-                                            store.closeNote()
-                                        },
-                                        onPin = { requestAction { store.togglePinned(note.id) } },
-                                        onDuplicate = { requestAction { store.duplicateNote(note.id) } },
-                                        onDelete = { requestAction { deleteId = note.id } },
-                                        onCopy = {
-                                            syncDraft()
-                                            onCopy(note.id)
-                                        },
-                                        onShare = {
-                                            syncDraft()
-                                            onShare(note.id)
-                                        },
-                                        onExportText = {
-                                            syncDraft()
-                                            onExportText(note.id)
-                                        }
-                                    )
+                Column(Modifier.fillMaxSize()) {
+                    Row(Modifier.weight(1f).fillMaxWidth()) {
+                        if (wide || state.activeNote == null) {
+                            NotesList(
+                                state = state,
+                                modifier = if (wide) Modifier.width(320.dp) else Modifier.weight(1f),
+                                destination = destination,
+                                onNavigate = ::navigate,
+                                onQuery = { store.setQuery(it) },
+                                onPinnedOnly = { store.setPinnedOnly(it) },
+                                onSelect = { id ->
+                                    if (id != state.activeNote?.id) requestAction { store.selectNote(id) }
+                                },
+                                onCreate = { requestAction { store.createNote() } },
+                                onExportBackup = onExportBackup,
+                                onImportBackup = { requestAction(onImportBackup) },
+                                onOpenPrivacyPolicy = { requestAction { showPrivacyPolicy = true } },
+                                messagePanel = messagePanel
+                            )
+                        }
+                        if (wide) VerticalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                        if (wide || state.activeNote != null) {
+                            Surface(Modifier.weight(1f).fillMaxHeight(), color = MaterialTheme.colorScheme.surface) {
+                                if (note == null || editorFields == null) {
+                                    EmptyEditor(canCreate = !state.loadFailed && !state.saveFailed) { store.createNote() }
+                                } else {
+                                    key(note.id) {
+                                        NoteEditor(
+                                            note = note,
+                                            fields = editorFields,
+                                            state = state,
+                                            showBack = !wide,
+                                            onBack = { requestAction { store.closeNote() } },
+                                            onSave = {
+                                                syncDraft()
+                                                if (store.saveNote()) store.closeNote()
+                                            },
+                                            onCancel = {
+                                                store.cancelEdit()
+                                                store.closeNote()
+                                            },
+                                            onPin = { requestAction { store.togglePinned(note.id) } },
+                                            onDuplicate = { requestAction { store.duplicateNote(note.id) } },
+                                            onDelete = { requestAction { deleteId = note.id } },
+                                            onCopy = {
+                                                syncDraft()
+                                                onCopy(note.id)
+                                            },
+                                            onShare = {
+                                                syncDraft()
+                                                onShare(note.id)
+                                            },
+                                            onExportText = {
+                                                syncDraft()
+                                                onExportText(note.id)
+                                            }
+                                        )
+                                    }
                                 }
                             }
                         }
                     }
+                    if (!wide && state.activeNote != null) messagePanel()
                 }
-            }
-            val message = model.platformMessage ?: state.message
-            if (message != null) {
-                Snackbar(
-                    modifier = Modifier.padding(12.dp).semantics { liveRegion = LiveRegionMode.Polite },
-                    dismissAction = {
-                        TextButton(onClick = {
-                            model.platformMessage = null
-                            store.clearMessage()
-                        }) { Text("닫기", color = MaterialTheme.colorScheme.inversePrimary) }
-                    },
-                    action = {
-                        if (model.platformMessage == null && state.canUndoDelete) {
-                            TextButton(onClick = { requestAction { store.undoDelete() } }, enabled = !state.saveFailed) {
-                                Text("삭제 취소", color = MaterialTheme.colorScheme.inversePrimary)
-                            }
-                        } else {
-                            TextButton(onClick = {
-                                model.platformMessage = null
-                                store.clearMessage()
-                            }) { Text("확인", color = MaterialTheme.colorScheme.inversePrimary) }
-                        }
-                    }
-                ) { Text(message) }
             }
         }
     }
@@ -381,7 +387,8 @@ private fun NotesList(
     onCreate: () -> Unit,
     onExportBackup: () -> Unit,
     onImportBackup: () -> Unit,
-    onOpenPrivacyPolicy: () -> Unit
+    onOpenPrivacyPolicy: () -> Unit,
+    messagePanel: @Composable () -> Unit
 ) {
     val canCreate = !state.loadFailed && !state.saveFailed
     var focusSearchOnEntry by remember { mutableStateOf(false) }
@@ -450,7 +457,7 @@ private fun NotesList(
                         NotesFeed(state, grouped = page == NotesDestination.Home, onSelect = onSelect)
                         if (canCreate) FloatingActionButton(
                             onClick = onCreate,
-                            modifier = Modifier.align(Alignment.BottomEnd).padding(16.dp),
+                            modifier = Modifier.align(Alignment.BottomEnd).padding(16.dp).testTag("notes-fab"),
                             shape = CircleShape,
                             containerColor = MaterialTheme.colorScheme.primaryContainer
                         ) {
@@ -460,12 +467,15 @@ private fun NotesList(
                 }
             }
         }
+        // The content (including FAB) is measured above this message slot.
+        // Reserve real space rather than overlaying either control.
+        messagePanel()
         if (!WindowInsets.isImeVisible) {
             val colors = MaterialTheme.colorScheme
             Surface(
                 modifier = Modifier.align(Alignment.CenterHorizontally)
                     .padding(horizontal = 12.dp, vertical = 6.dp)
-                    .widthIn(max = 420.dp).fillMaxWidth(),
+                    .widthIn(max = 420.dp).fillMaxWidth().testTag("notes-bottom-bar"),
                 shape = CircleShape,
                 color = colors.surface,
                 border = BorderStroke(1.dp, colors.outlineVariant),

@@ -428,6 +428,12 @@ class NotesUiTest {
         compose.onNodeWithText("메모 삭제").performClick()
         compose.onNodeWithText("삭제").performClick()
         compose.onNodeWithText("아직 메모가 없어요").assertIsDisplayed()
+        val snackbar = compose.onNodeWithTag("notes-snackbar").assertIsDisplayed()
+        val fab = compose.onNodeWithTag("notes-fab").assertIsDisplayed()
+        val tabs = compose.onNodeWithTag("notes-bottom-bar").assertIsDisplayed()
+        val snackbarBounds = snackbar.fetchSemanticsNode().boundsInRoot
+        assertTrue("Snackbar must be below the FAB", fab.fetchSemanticsNode().boundsInRoot.bottom <= snackbarBounds.top)
+        assertTrue("Snackbar must be above the bottom bar", snackbarBounds.bottom <= tabs.fetchSemanticsNode().boundsInRoot.top)
         compose.onNodeWithText("삭제 취소").performClick()
         compose.onNodeWithText("삭제 확인 메모").assertIsDisplayed()
     }
