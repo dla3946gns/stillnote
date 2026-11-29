@@ -453,19 +453,35 @@ class NotesUiTest {
         val night = (targetContext().resources.configuration.uiMode
             and Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES
         val theme = if (night) "dark" else "light"
+        fun awaitDisplayed(text: String) {
+            // Compose idleness does not guarantee that the asynchronous system
+            // IME insets and the AnimatedContent layout have both settled.
+            compose.waitUntil(10_000) {
+                runCatching { compose.onNodeWithText(text).assertIsDisplayed() }.isSuccess
+            }
+            compose.onNodeWithText(text).assertIsDisplayed()
+        }
         fun cycle() {
+            awaitDisplayed("검색")
             compose.onNodeWithText("검색").performClick()
             compose.onNodeWithTag("notes-search").assertIsDisplayed()
-            compose.waitForIdle()
-            // Dismiss the IME without leaving the search destination.
+            // Wait for the actual IME show before requesting hide; otherwise a
+            // late show request can shrink the settings screen after navigation.
+            try {
+                compose.waitUntil(6_000) { isKeyboardVisible() }
+            } catch (_: ComposeTimeoutException) {
+                tapUntilKeyboardVisible("notes-search")
+            }
             scenario.onActivity { activity ->
                 activity.window.decorView.windowInsetsController?.hide(WindowInsets.Type.ime())
             }
             compose.waitUntil(10_000) { !isKeyboardVisible() }
+            awaitDisplayed("설정")
             compose.onNodeWithText("설정").performClick()
-            compose.onNodeWithText("백업 가져오기").assertIsDisplayed()
+            awaitDisplayed("앱 설정")
+            awaitDisplayed("백업 가져오기")
             compose.onNodeWithText("홈").performClick()
-            compose.onNodeWithText("메모리 측정 샘플").assertIsDisplayed()
+            awaitDisplayed("메모리 측정 샘플")
             compose.waitForIdle()
         }
         fun sample(cycles: Int) {
