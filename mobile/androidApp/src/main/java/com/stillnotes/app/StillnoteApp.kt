@@ -3,6 +3,7 @@ package com.stillnotes.app
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.core.updateTransition
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
@@ -34,9 +35,11 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
@@ -58,6 +61,7 @@ import com.stillnote.shared.NotesState
 import java.text.DateFormat
 import java.util.Date
 import java.util.Locale
+import kotlinx.coroutines.flow.first
 
 @Composable
 fun StillnoteApp(
@@ -381,12 +385,13 @@ private fun NotesList(
 ) {
     val canCreate = !state.loadFailed && !state.saveFailed
     var focusSearchOnEntry by remember { mutableStateOf(false) }
+    val pageTransition = updateTransition(destination, label = "notes destination")
+    val pageSettled = pageTransition.currentState == destination &&
+        pageTransition.targetState == destination && !pageTransition.isRunning
     Column(modifier.fillMaxHeight().background(MaterialTheme.colorScheme.background)) {
-        AnimatedContent(
-            targetState = destination,
+        pageTransition.AnimatedContent(
             modifier = Modifier.weight(1f).fillMaxWidth(),
-            transitionSpec = { fadeIn(tween(160)) togetherWith fadeOut(tween(100)) },
-            label = "notes destination"
+            transitionSpec = { fadeIn(tween(160)) togetherWith fadeOut(tween(100)) }
         ) { page ->
             Column(Modifier.fillMaxSize()) {
                 Row(
@@ -438,7 +443,7 @@ private fun NotesList(
                 } else {
                     if (page == NotesDestination.Search) {
                         NotesSearchField(state, onQuery,
-                            focusOnEntry = focusSearchOnEntry && destination == page,
+                            focusOnEntry = focusSearchOnEntry && destination == page && pageSettled,
                             onFocusRequested = { focusSearchOnEntry = false })
                     }
                     Box(Modifier.fillMaxWidth().weight(1f)) {
@@ -587,17 +592,28 @@ private fun NotesSearchField(
     val focusManager = LocalFocusManager.current
     val requester = remember { FocusRequester() }
     val keyboard = LocalSoftwareKeyboardController.current
+    val windowInfo = LocalWindowInfo.current
+    var fieldFocused by remember { mutableStateOf(false) }
     LaunchedEffect(focusOnEntry) {
         if (focusOnEntry) {
+            // The destination animation is complete. Wait for the attached
+            // window and a layout frame before requesting text input.
+            snapshotFlow { windowInfo.isWindowFocused }.first { it }
+            withFrameNanos { }
             requester.requestFocus()
-            keyboard?.show()
+            snapshotFlow { fieldFocused }.first { it }
+            // Let TextField start its input session before explicitly showing
+            // the IME. A destination change cancels this effect.
+            withFrameNanos { }
+            withFrameNanos { }
+            if (fieldFocused && windowInfo.isWindowFocused) keyboard?.show()
             onFocusRequested()
         }
     }
     TextField(
         value = state.query,
         onValueChange = onQuery,
-        modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 8.dp).focusRequester(requester).testTag("notes-search"),
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 8.dp).focusRequester(requester).onFocusChanged { fieldFocused = it.isFocused }.testTag("notes-search"),
         placeholder = { Text("메모 검색") },
         singleLine = true,
         shape = CircleShape,
