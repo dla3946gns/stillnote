@@ -75,8 +75,24 @@ PY
     xcrun simctl install "$SIMULATOR_ID" "$APP"
     launch_and_capture() {
       local scenario="$1"
-      xcrun simctl launch --terminate-running-process "$SIMULATOR_ID" "$BUNDLE_ID" \
-        | tee "$ARTIFACTS/$scenario-launch.txt"
+      local attempt log
+      for attempt in 1 2 3; do
+        log="$ARTIFACTS/$scenario-launch-attempt-$attempt.txt"
+        if xcrun simctl launch --terminate-running-process "$SIMULATOR_ID" "$BUNDLE_ID" \
+            2>&1 | tee "$log"; then
+          cp "$log" "$ARTIFACTS/$scenario-launch.txt"
+          break
+        fi
+        # Retry ONLY the observed simctl/CoreSimulator device-pair crash.
+        # Do not retry application launch errors, discard fixture data, or
+        # bypass the process and storage assertions below.
+        if [[ "$attempt" == 3 ]] || ! grep -Fq 'Invalid parameter not satisfying: devicePair' "$log"; then
+          echo "::error::iOS simulator launch failed ($scenario, attempt $attempt)"
+          return 1
+        fi
+        echo "::warning::CoreSimulator device-pair notification crash; retrying ($scenario, attempt $attempt)"
+        sleep 5
+      done
       sleep 5
       xcrun simctl spawn "$SIMULATOR_ID" launchctl list > "$ARTIFACTS/$scenario-processes.txt"
       awk -v bundle="$BUNDLE_ID" \
