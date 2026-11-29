@@ -426,14 +426,30 @@ private fun NotesList(
                 }
             }
         }
-        if (!WindowInsets.isImeVisible) NavigationBar(windowInsets = WindowInsets(0, 0, 0, 0)) {
-            NotesDestination.entries.forEach { page ->
-                NavigationBarItem(
-                    selected = destination == page,
-                    onClick = { onNavigate(page) },
-                    icon = { Icon(painterResource(page.icon), contentDescription = null) },
-                    label = { Text(page.label) }
+        if (!WindowInsets.isImeVisible) {
+            val colors = MaterialTheme.colorScheme
+            NavigationBar(
+                containerColor = colors.background,
+                contentColor = colors.onBackground,
+                tonalElevation = 0.dp,
+                windowInsets = WindowInsets(0, 0, 0, 0)
+            ) {
+                val itemColors = NavigationBarItemDefaults.colors(
+                    selectedIconColor = colors.onPrimaryContainer,
+                    selectedTextColor = colors.primary,
+                    indicatorColor = colors.primaryContainer,
+                    unselectedIconColor = colors.onSurfaceVariant,
+                    unselectedTextColor = colors.onSurfaceVariant
                 )
+                NotesDestination.entries.forEach { page ->
+                    NavigationBarItem(
+                        selected = destination == page,
+                        onClick = { onNavigate(page) },
+                        icon = { Icon(painterResource(page.icon), contentDescription = null) },
+                        label = { Text(page.label) },
+                        colors = itemColors
+                    )
+                }
             }
         }
     }
