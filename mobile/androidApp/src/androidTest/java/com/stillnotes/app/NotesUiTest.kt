@@ -448,6 +448,48 @@ class NotesUiTest {
     }
 
     @Test
+    fun repeatedTabTransitionsRecordProcessMemory() {
+        saveNew("메모리 측정 샘플", "반복 화면 전환 테스트")
+        val night = (targetContext().resources.configuration.uiMode
+            and Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES
+        val theme = if (night) "dark" else "light"
+        fun cycle() {
+            compose.onNodeWithText("검색").performClick()
+            compose.onNodeWithTag("notes-search").assertIsDisplayed()
+            compose.waitForIdle()
+            // Dismiss the IME without leaving the search destination.
+            scenario.onActivity { activity ->
+                activity.window.decorView.windowInsetsController?.hide(WindowInsets.Type.ime())
+            }
+            compose.waitUntil(10_000) { !isKeyboardVisible() }
+            compose.onNodeWithText("설정").performClick()
+            compose.onNodeWithText("백업 가져오기").assertIsDisplayed()
+            compose.onNodeWithText("홈").performClick()
+            compose.onNodeWithText("메모리 측정 샘플").assertIsDisplayed()
+            compose.waitForIdle()
+        }
+        fun sample(cycles: Int) {
+            val info = android.os.Debug.MemoryInfo()
+            android.os.Debug.getMemoryInfo(info)
+            val rss = File("/proc/self/status").useLines { lines ->
+                lines.firstOrNull { it.startsWith("VmRSS:") }
+                    ?.substringAfter(':')?.trim()?.substringBefore(' ')?.toLongOrNull()
+            }
+            android.util.Log.i("AJNotesMemoryQA",
+                "theme=$theme cycles=$cycles pss_kib=${info.totalPss} rss_kib=${rss ?: -1}")
+            assertTrue("PSS must be reported", info.totalPss > 0)
+        }
+        // Warm up composition and IME resources; no forced GC or bitmap captures.
+        repeat(3) { cycle() }
+        sample(0)
+        repeat(4) { batch ->
+            repeat(5) { cycle() }
+            sample((batch + 1) * 5)
+        }
+        // Samples are diagnostic; no arbitrary device-dependent memory threshold.
+    }
+
+    @Test
     fun privacyPolicyIsReadableOfflineFromSettings() {
         compose.onNodeWithText("설정").performClick()
         compose.onNodeWithText("개인정보처리방침").performClick()
