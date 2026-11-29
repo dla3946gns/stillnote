@@ -6,11 +6,14 @@ import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -28,6 +31,9 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
@@ -38,6 +44,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.selected
@@ -373,6 +380,7 @@ private fun NotesList(
     onOpenPrivacyPolicy: () -> Unit
 ) {
     val canCreate = !state.loadFailed && !state.saveFailed
+    var focusSearchOnEntry by remember { mutableStateOf(false) }
     Column(modifier.fillMaxHeight().background(MaterialTheme.colorScheme.background)) {
         AnimatedContent(
             targetState = destination,
@@ -406,18 +414,39 @@ private fun NotesList(
                     Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 20.dp)) {
                         Text("백업", style = MaterialTheme.typography.titleMedium,
                             modifier = Modifier.padding(top = 12.dp, bottom = 4.dp))
-                        TextButton(onClick = onExportBackup, enabled = !state.loadFailed) { Text("전체 메모 백업") }
-                        TextButton(onClick = onImportBackup, enabled = canCreate) { Text("백업 가져오기") }
-                        HorizontalDivider(Modifier.padding(vertical = 12.dp))
-                        TextButton(onClick = onOpenPrivacyPolicy) { Text("개인정보처리방침") }
+                        Surface(shape = RoundedCornerShape(16.dp)) {
+                            Column {
+                                TextButton(onClick = onExportBackup, enabled = !state.loadFailed,
+                                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
+                                    Text("전체 메모 백업", Modifier.fillMaxWidth().padding(horizontal = 8.dp))
+                                }
+                                HorizontalDivider(Modifier.padding(horizontal = 16.dp))
+                                TextButton(onClick = onImportBackup, enabled = canCreate,
+                                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
+                                    Text("백업 가져오기", Modifier.fillMaxWidth().padding(horizontal = 8.dp))
+                                }
+                            }
+                        }
+                        Spacer(Modifier.height(16.dp))
+                        Surface(shape = RoundedCornerShape(16.dp)) {
+                            TextButton(onClick = onOpenPrivacyPolicy,
+                                modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
+                                Text("개인정보처리방침", Modifier.fillMaxWidth().padding(horizontal = 8.dp))
+                            }
+                        }
                     }
                 } else {
-                    if (page == NotesDestination.Search) NotesSearchField(state, onQuery)
+                    if (page == NotesDestination.Search) {
+                        NotesSearchField(state, onQuery,
+                            focusOnEntry = focusSearchOnEntry && destination == page,
+                            onFocusRequested = { focusSearchOnEntry = false })
+                    }
                     Box(Modifier.fillMaxWidth().weight(1f)) {
                         NotesFeed(state, grouped = page == NotesDestination.Home, onSelect = onSelect)
                         if (canCreate) FloatingActionButton(
                             onClick = onCreate,
                             modifier = Modifier.align(Alignment.BottomEnd).padding(16.dp),
+                            shape = CircleShape,
                             containerColor = MaterialTheme.colorScheme.primaryContainer
                         ) {
                             Icon(painterResource(R.drawable.ic_compose_note), contentDescription = "새 메모")
@@ -428,27 +457,41 @@ private fun NotesList(
         }
         if (!WindowInsets.isImeVisible) {
             val colors = MaterialTheme.colorScheme
-            NavigationBar(
-                containerColor = colors.background,
-                contentColor = colors.onBackground,
-                tonalElevation = 0.dp,
-                windowInsets = WindowInsets(0, 0, 0, 0)
+            Surface(
+                modifier = Modifier.align(Alignment.CenterHorizontally)
+                    .padding(horizontal = 12.dp, vertical = 6.dp)
+                    .widthIn(max = 420.dp).fillMaxWidth(),
+                shape = CircleShape,
+                color = colors.surface,
+                border = BorderStroke(1.dp, colors.outlineVariant),
+                shadowElevation = 2.dp
             ) {
-                val itemColors = NavigationBarItemDefaults.colors(
-                    selectedIconColor = colors.onPrimaryContainer,
-                    selectedTextColor = colors.primary,
-                    indicatorColor = colors.primaryContainer,
-                    unselectedIconColor = colors.onSurfaceVariant,
-                    unselectedTextColor = colors.onSurfaceVariant
-                )
-                NotesDestination.entries.forEach { page ->
-                    NavigationBarItem(
-                        selected = destination == page,
-                        onClick = { onNavigate(page) },
-                        icon = { Icon(painterResource(page.icon), contentDescription = null) },
-                        label = { Text(page.label) },
-                        colors = itemColors
-                    )
+                Row(Modifier.selectableGroup().padding(4.dp)) {
+                    NotesDestination.entries.forEach { page ->
+                        val active = destination == page
+                        Column(
+                            modifier = Modifier.weight(1f).clip(CircleShape)
+                                .selectable(selected = active, role = Role.Tab, onClick = {
+                                    if (!active) {
+                                        focusSearchOnEntry = page == NotesDestination.Search
+                                        onNavigate(page)
+                                    }
+                                }).heightIn(min = 52.dp).padding(vertical = 4.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.Center
+                        ) {
+                            val tint = if (active) colors.primary else colors.onSurfaceVariant
+                            Box(
+                                Modifier.width(54.dp).height(28.dp).clip(CircleShape)
+                                    .background(if (active) colors.primaryContainer else Color.Transparent),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(painterResource(page.icon), contentDescription = null,
+                                    tint = if (active) colors.onPrimaryContainer else tint)
+                            }
+                            Text(page.label, color = tint, style = MaterialTheme.typography.labelSmall)
+                        }
+                    }
                 }
             }
         }
@@ -458,10 +501,10 @@ private fun NotesList(
 @Composable
 private fun NotesFeed(state: NotesState, grouped: Boolean, onSelect: (String) -> Unit) {
     val notes = state.visibleNotes
+    val sections = remember(notes, grouped) { if (grouped) notes.partition { it.pinned } else null }
     LazyColumn(
         Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 8.dp, bottom = 88.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp)
+        contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 8.dp, bottom = 88.dp)
     ) {
         if (notes.isEmpty()) {
             item {
@@ -478,9 +521,9 @@ private fun NotesFeed(state: NotesState, grouped: Boolean, onSelect: (String) ->
                     Text(message, Modifier.padding(vertical = 16.dp), style = MaterialTheme.typography.titleMedium)
                 }
             }
-        } else if (grouped) {
-            noteSection("고정된 메모", notes.filter { it.pinned }, state.activeNote?.id, onSelect)
-            noteSection("최근 메모", notes.filterNot { it.pinned }, state.activeNote?.id, onSelect)
+        } else if (sections != null) {
+            noteSection("고정된 메모", sections.first, state.activeNote?.id, onSelect)
+            noteSection("최근 메모", sections.second, state.activeNote?.id, onSelect)
         } else {
             noteSection("검색 결과", notes, state.activeNote?.id, onSelect)
         }
@@ -495,45 +538,66 @@ private fun LazyListScope.noteSection(
 ) {
     if (notes.isEmpty()) return
     item(key = title) {
-        Row(Modifier.fillMaxWidth().padding(top = 6.dp), horizontalArrangement = Arrangement.SpaceBetween) {
+        Row(Modifier.fillMaxWidth().padding(top = 12.dp, bottom = 6.dp), horizontalArrangement = Arrangement.SpaceBetween) {
             Text(title, style = MaterialTheme.typography.titleMedium)
             Text("${notes.size}개", style = MaterialTheme.typography.labelMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
     }
-    items(notes, key = { it.id }) { note ->
+    itemsIndexed(notes, key = { _, note -> note.id }) { index, note ->
+        val top = if (index == 0) 16.dp else 0.dp
+        val bottom = if (index == notes.lastIndex) 16.dp else 0.dp
         val isActive = activeId == note.id
         Surface(
             onClick = { onSelect(note.id) },
             color = if (isActive) MaterialTheme.colorScheme.primaryContainer
                 else MaterialTheme.colorScheme.surface,
-            shape = RoundedCornerShape(16.dp),
+            shape = RoundedCornerShape(topStart = top, topEnd = top, bottomStart = bottom, bottomEnd = bottom),
             modifier = Modifier.fillMaxWidth().semantics { selected = isActive }
         ) {
             Column(Modifier.padding(14.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(note.displayTitle, Modifier.weight(1f), maxLines = 2,
+                    Text(note.displayTitle, Modifier.weight(1f), maxLines = 1,
                         overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.titleMedium)
-                    if (note.pinned) Text("고정", Modifier.padding(start = 8.dp),
-                        color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.labelSmall)
+                    if (note.pinned) Icon(painterResource(R.drawable.ic_pin_note), contentDescription = "고정됨",
+                        modifier = Modifier.padding(start = 8.dp).size(16.dp), tint = MaterialTheme.colorScheme.primary)
                 }
-                Text(note.excerpt, Modifier.padding(top = 6.dp), maxLines = 2,
+                Text(note.excerpt.ifEmpty { "내용 없음" }, Modifier.padding(top = 6.dp), maxLines = 2,
                     overflow = TextOverflow.Ellipsis, color = MaterialTheme.colorScheme.onSurfaceVariant,
                     style = MaterialTheme.typography.bodySmall)
-                Text(dateLabel(note.updatedAt), Modifier.padding(top = 8.dp),
+                Text(remember(note.updatedAt) { dateLabel(note.updatedAt) }, Modifier.padding(top = 8.dp),
                     style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+        }
+        if (index < notes.lastIndex) {
+            Surface(color = MaterialTheme.colorScheme.surface) {
+                HorizontalDivider(Modifier.fillMaxWidth().padding(horizontal = 14.dp))
             }
         }
     }
 }
 
 @Composable
-private fun NotesSearchField(state: NotesState, onQuery: (String) -> Unit) {
+private fun NotesSearchField(
+    state: NotesState,
+    onQuery: (String) -> Unit,
+    focusOnEntry: Boolean,
+    onFocusRequested: () -> Unit
+) {
     val focusManager = LocalFocusManager.current
+    val requester = remember { FocusRequester() }
+    val keyboard = LocalSoftwareKeyboardController.current
+    LaunchedEffect(focusOnEntry) {
+        if (focusOnEntry) {
+            requester.requestFocus()
+            keyboard?.show()
+            onFocusRequested()
+        }
+    }
     TextField(
         value = state.query,
         onValueChange = onQuery,
-        modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 8.dp).testTag("notes-search"),
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 8.dp).focusRequester(requester).testTag("notes-search"),
         placeholder = { Text("메모 검색") },
         singleLine = true,
         shape = CircleShape,
