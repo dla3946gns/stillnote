@@ -434,7 +434,28 @@ class NotesUiTest {
         val snackbarBounds = snackbar.fetchSemanticsNode().boundsInRoot
         assertTrue("Snackbar must be below the FAB", fab.fetchSemanticsNode().boundsInRoot.bottom <= snackbarBounds.top)
         assertTrue("Snackbar must be above the bottom bar", snackbarBounds.bottom <= tabs.fetchSemanticsNode().boundsInRoot.top)
-        compose.onNodeWithText("삭제 취소").performClick()
+        val undo = compose.onNodeWithTag("notes-snackbar-action").assertIsDisplayed()
+        val dismiss = compose.onNodeWithTag("notes-snackbar-dismiss").assertIsDisplayed()
+        val message = compose.onNodeWithTag("notes-snackbar-message").assertIsDisplayed()
+        undo.assertTextContains("삭제 취소")
+        val undoBounds = undo.fetchSemanticsNode().boundsInRoot
+        val dismissBounds = dismiss.fetchSemanticsNode().boundsInRoot
+        val messageBounds = message.fetchSemanticsNode().boundsInRoot
+        fun inside(bounds: androidx.compose.ui.geometry.Rect) =
+            bounds.width > 0 && bounds.height > 0 &&
+                bounds.left >= snackbarBounds.left && bounds.right <= snackbarBounds.right &&
+                bounds.top >= snackbarBounds.top && bounds.bottom <= snackbarBounds.bottom
+        assertTrue("Undo must be fully inside the snackbar", inside(undoBounds))
+        assertTrue("Dismiss must be fully inside the snackbar", inside(dismissBounds))
+        assertTrue("Message must be fully inside the snackbar", inside(messageBounds))
+        assertTrue("Undo and dismiss must not overlap", !undoBounds.overlaps(dismissBounds))
+        assertTrue("Message and undo must not overlap", !messageBounds.overlaps(undoBounds))
+        assertTrue("Message and dismiss must not overlap", !messageBounds.overlaps(dismissBounds))
+        captureStoreListing("qa-snackbar")
+        // A semantics click can invoke an off-screen action. Require a real
+        // pointer tap so the regression covers what the user can actually do.
+        undo.performTouchInput { click() }
+        compose.onNodeWithText("메모를 복원했어요.").assertIsDisplayed()
         compose.onNodeWithText("삭제 확인 메모").assertIsDisplayed()
         compose.onNodeWithTag("note-title").assertDoesNotExist()
         compose.onNodeWithText("삭제 확인 메모").performClick()

@@ -153,39 +153,31 @@ fun StillnoteApp(
     val messagePanel: @Composable () -> Unit = {
         val message = model.platformMessage ?: state.message
         if (message != null) {
-            Snackbar(
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp).testTag("notes-snackbar").semantics { liveRegion = LiveRegionMode.Polite },
-                dismissAction = {
-                    TextButton(onClick = {
-                        model.platformMessage = null
-                        store.clearMessage()
-                    }) { Text("닫기", color = MaterialTheme.colorScheme.inversePrimary) }
-                },
-                action = {
-                    if (model.platformMessage == null && state.canUndoDelete) {
-                        TextButton(onClick = {
-                            requestAction {
-                                val wasOnList = store.state.activeNote == null
-                                store.undoDelete()
-                                // Undo restores the active note in the shared store.
-                                // If invoked from the list, keep the user on that list
-                                // after a successful restore; preserve failure/undo state.
-                                if (wasOnList && !store.state.saveFailed &&
-                                    !store.state.canUndoDelete && store.state.activeNote != null) {
-                                    store.closeNote()
-                                }
+            val canUndo = model.platformMessage == null && state.canUndoDelete
+            fun dismiss() {
+                model.platformMessage = null
+                store.clearMessage()
+            }
+            NotesMessagePanel(
+                message = message,
+                actionLabel = if (canUndo) "삭제 취소" else "확인",
+                actionEnabled = !canUndo || !state.saveFailed,
+                onDismiss = ::dismiss,
+                onAction = {
+                    if (canUndo) {
+                        requestAction {
+                            val wasOnList = store.state.activeNote == null
+                            store.undoDelete()
+                            // The shared store activates restored notes. Keep the
+                            // list visible if undo was invoked from the list.
+                            if (wasOnList && !store.state.saveFailed &&
+                                !store.state.canUndoDelete && store.state.activeNote != null) {
+                                store.closeNote()
                             }
-                        }, enabled = !state.saveFailed) {
-                            Text("삭제 취소", color = MaterialTheme.colorScheme.inversePrimary)
                         }
-                    } else {
-                        TextButton(onClick = {
-                            model.platformMessage = null
-                            store.clearMessage()
-                        }) { Text("확인", color = MaterialTheme.colorScheme.inversePrimary) }
-                    }
+                    } else dismiss()
                 }
-            ) { Text(message) }
+            )
         }
     }
     Scaffold(
@@ -367,6 +359,61 @@ private fun PrivacyPolicyDialog(onDismiss: () -> Unit) {
             }
         }
     )
+}
+
+/**
+ * A bounded snackbar layout: the message gets the remaining width and the
+ * actions are measured independently. The Material Snackbar multi-action
+ * layout placed the undo action at a negative X coordinate in both CI themes.
+ * Stack the text and wrapping actions when width or font scale is constrained.
+ */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun NotesMessagePanel(
+    message: String,
+    actionLabel: String,
+    actionEnabled: Boolean,
+    onDismiss: () -> Unit,
+    onAction: () -> Unit
+) {
+    val colors = MaterialTheme.colorScheme
+    val actionColors = ButtonDefaults.textButtonColors(contentColor = colors.inversePrimary)
+    Surface(
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp)
+            .testTag("notes-snackbar").semantics { liveRegion = LiveRegionMode.Polite },
+        shape = RoundedCornerShape(4.dp),
+        color = colors.inverseSurface,
+        contentColor = colors.inverseOnSurface,
+        shadowElevation = 6.dp
+    ) {
+        BoxWithConstraints(Modifier.fillMaxWidth().padding(start = 16.dp, end = 8.dp, top = 4.dp, bottom = 4.dp)) {
+            val actions: @Composable () -> Unit = {
+                TextButton(
+                    onClick = onAction, enabled = actionEnabled, colors = actionColors,
+                    modifier = Modifier.testTag("notes-snackbar-action")
+                ) { Text(actionLabel) }
+                TextButton(
+                    onClick = onDismiss, colors = actionColors,
+                    modifier = Modifier.testTag("notes-snackbar-dismiss")
+                ) { Text("닫기") }
+            }
+            if (maxWidth >= 320.dp && androidx.compose.ui.platform.LocalDensity.current.fontScale <= 1.3f) {
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Text(message, Modifier.weight(1f).padding(end = 8.dp).testTag("notes-snackbar-message"),
+                        style = MaterialTheme.typography.bodyMedium)
+                    Row(verticalAlignment = Alignment.CenterVertically) { actions() }
+                }
+            } else {
+                Column(Modifier.fillMaxWidth()) {
+                    Text(message, Modifier.padding(top = 8.dp).testTag("notes-snackbar-message"),
+                        style = MaterialTheme.typography.bodyMedium)
+                    FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                        actions()
+                    }
+                }
+            }
+        }
+    }
 }
 
 @Composable
