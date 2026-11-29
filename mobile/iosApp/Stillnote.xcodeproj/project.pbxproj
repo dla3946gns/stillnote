@@ -5,6 +5,14 @@
 	objectVersion = 56;
 	objects = {
 
+/* Begin PBXContainerItemProxy section */
+		A00000000000000000000001 = {isa = PBXContainerItemProxy; containerPortal = 600000000000000000000001; proxyType = 1; remoteGlobalIDString = 500000000000000000000001; remoteInfo = Stillnote; };
+/* End PBXContainerItemProxy section */
+
+/* Begin PBXTargetDependency section */
+		A00000000000000000000002 = {isa = PBXTargetDependency; target = 500000000000000000000001; targetProxy = A00000000000000000000001; };
+/* End PBXTargetDependency section */
+
 /* Begin PBXBuildFile section */
 		100000000000000000000001 /* StillnoteApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = 200000000000000000000001 /* StillnoteApp.swift */; };
 		100000000000000000000002 /* NotesModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 200000000000000000000002 /* NotesModel.swift */; };
@@ -13,6 +21,7 @@
 		100000000000000000000005 /* BackupDocument.swift in Sources */ = {isa = PBXBuildFile; fileRef = 200000000000000000000005 /* BackupDocument.swift */; };
 		100000000000000000000006 /* LimitedTitleField.swift in Sources */ = {isa = PBXBuildFile; fileRef = 200000000000000000000007 /* LimitedTitleField.swift */; };
 		100000000000000000000007 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 200000000000000000000008 /* Assets.xcassets */; };
+		100000000000000000000008 /* ScreenshotUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 200000000000000000000009; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
@@ -24,16 +33,19 @@
 		200000000000000000000006 /* Stillnote.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = Stillnote.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		200000000000000000000007 /* LimitedTitleField.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LimitedTitleField.swift; sourceTree = "<group>"; };
 		200000000000000000000008 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
+		200000000000000000000009 /* ScreenshotUITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ScreenshotUITests.swift; sourceTree = "<group>"; };
+		200000000000000000000010 /* StillnoteUITests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = StillnoteUITests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
 		300000000000000000000001 /* Frameworks */ = {isa = PBXFrameworksBuildPhase; buildActionMask = 2147483647; files = (); runOnlyForDeploymentPostprocessing = 0; };
+		300000000000000000000002 /* Frameworks */ = {isa = PBXFrameworksBuildPhase; buildActionMask = 2147483647; files = (); runOnlyForDeploymentPostprocessing = 0; };
 /* End PBXFrameworksBuildPhase section */
 
 /* Begin PBXGroup section */
 		400000000000000000000001 = {
 			isa = PBXGroup;
-			children = (400000000000000000000002 /* Stillnote */, 400000000000000000000003 /* Products */);
+			children = (400000000000000000000002 /* Stillnote */, 400000000000000000000004 /* StillnoteUITests */, 400000000000000000000003 /* Products */);
 			sourceTree = "<group>";
 		};
 		400000000000000000000002 /* Stillnote */ = {
@@ -52,10 +64,11 @@
 		};
 		400000000000000000000003 /* Products */ = {
 			isa = PBXGroup;
-			children = (200000000000000000000006 /* Stillnote.app */);
+			children = (200000000000000000000006 /* Stillnote.app */, 200000000000000000000010 /* StillnoteUITests.xctest */);
 			name = Products;
 			sourceTree = "<group>";
 		};
+		400000000000000000000004 /* StillnoteUITests */ = {isa = PBXGroup; children = (200000000000000000000009); path = StillnoteUITests; sourceTree = "<group>"; };
 /* End PBXGroup section */
 
 /* Begin PBXNativeTarget section */
@@ -75,6 +88,17 @@
 			productReference = 200000000000000000000006 /* Stillnote.app */;
 			productType = "com.apple.product-type.application";
 		};
+		500000000000000000000002 /* StillnoteUITests */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 900000000000000000000003;
+			buildPhases = (700000000000000000000004, 300000000000000000000002, 700000000000000000000005);
+			buildRules = ();
+			dependencies = (A00000000000000000000002);
+			name = StillnoteUITests;
+			productName = StillnoteUITests;
+			productReference = 200000000000000000000010;
+			productType = "com.apple.product-type.bundle.ui-testing";
+		};
 /* End PBXNativeTarget section */
 
 /* Begin PBXProject section */
@@ -83,7 +107,7 @@
 			attributes = {
 				BuildIndependentTargetsInParallel = 1;
 				LastUpgradeCheck = 2700;
-				TargetAttributes = {500000000000000000000001 = {CreatedOnToolsVersion = 27.0; }; };
+				TargetAttributes = {500000000000000000000001 = {CreatedOnToolsVersion = 27.0; }; 500000000000000000000002 = {CreatedOnToolsVersion = 27.0; TestTargetID = 500000000000000000000001; }; };
 			};
 			buildConfigurationList = 900000000000000000000001 /* Build configuration list for PBXProject "Stillnote" */;
 			compatibilityVersion = "Xcode 14.0";
@@ -94,12 +118,13 @@
 			productRefGroup = 400000000000000000000003 /* Products */;
 			projectDirPath = "";
 			projectRoot = "";
-			targets = (500000000000000000000001 /* Stillnote */);
+			targets = (500000000000000000000001 /* Stillnote */, 500000000000000000000002 /* StillnoteUITests */);
 		};
 /* End PBXProject section */
 
 /* Begin PBXResourcesBuildPhase section */
 		700000000000000000000003 /* Resources */ = {isa = PBXResourcesBuildPhase; buildActionMask = 2147483647; files = (100000000000000000000007 /* Assets.xcassets in Resources */); runOnlyForDeploymentPostprocessing = 0; };
+		700000000000000000000005 /* Resources */ = {isa = PBXResourcesBuildPhase; buildActionMask = 2147483647; files = (); runOnlyForDeploymentPostprocessing = 0; };
 /* End PBXResourcesBuildPhase section */
 
 /* Begin PBXShellScriptBuildPhase section */
@@ -131,6 +156,7 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
+		700000000000000000000004 /* Sources */ = {isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (100000000000000000000008); runOnlyForDeploymentPostprocessing = 0; };
 /* End PBXSourcesBuildPhase section */
 
 /* Begin XCBuildConfiguration section */
@@ -221,11 +247,32 @@
 			};
 			name = Release;
 		};
+		800000000000000000000005 /* Debug */ = {isa = XCBuildConfiguration; buildSettings = {
+			CODE_SIGN_STYLE = Automatic;
+			GENERATE_INFOPLIST_FILE = YES;
+			PRODUCT_BUNDLE_IDENTIFIER = com.stillnotes.app.uitests;
+			PRODUCT_NAME = "$(TARGET_NAME)";
+			SUPPORTED_PLATFORMS = iphonesimulator;
+			TARGETED_DEVICE_FAMILY = "1,2";
+			TEST_TARGET_NAME = Stillnote;
+			SWIFT_VERSION = 5.0;
+		}; name = Debug; };
+		800000000000000000000006 /* Release */ = {isa = XCBuildConfiguration; buildSettings = {
+			CODE_SIGN_STYLE = Automatic;
+			GENERATE_INFOPLIST_FILE = YES;
+			PRODUCT_BUNDLE_IDENTIFIER = com.stillnotes.app.uitests;
+			PRODUCT_NAME = "$(TARGET_NAME)";
+			SUPPORTED_PLATFORMS = iphonesimulator;
+			TARGETED_DEVICE_FAMILY = "1,2";
+			TEST_TARGET_NAME = Stillnote;
+			SWIFT_VERSION = 5.0;
+		}; name = Release; };
 /* End XCBuildConfiguration section */
 
 /* Begin XCConfigurationList section */
 		900000000000000000000001 /* Build configuration list for PBXProject "Stillnote" */ = {isa = XCConfigurationList; buildConfigurations = (800000000000000000000001 /* Debug */, 800000000000000000000002 /* Release */); defaultConfigurationIsVisible = 0; defaultConfigurationName = Release; };
 		900000000000000000000002 /* Build configuration list for PBXNativeTarget "Stillnote" */ = {isa = XCConfigurationList; buildConfigurations = (800000000000000000000003 /* Debug */, 800000000000000000000004 /* Release */); defaultConfigurationIsVisible = 0; defaultConfigurationName = Release; };
+		900000000000000000000003 = {isa = XCConfigurationList; buildConfigurations = (800000000000000000000005, 800000000000000000000006); defaultConfigurationIsVisible = 0; defaultConfigurationName = Debug; };
 /* End XCConfigurationList section */
 	};
 	rootObject = 600000000000000000000001 /* Project object */;
