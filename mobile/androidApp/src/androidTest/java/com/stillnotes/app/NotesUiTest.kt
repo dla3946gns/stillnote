@@ -22,6 +22,8 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import kotlinx.coroutines.awaitCancellation
 import androidx.compose.ui.test.ComposeTimeoutException
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsFocused
+import androidx.compose.ui.test.click
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.captureToImage
@@ -34,6 +36,7 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTextReplacement
+import androidx.compose.ui.test.performTouchInput
 import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
@@ -97,7 +100,13 @@ class NotesUiTest {
      */
     private fun tapUntilKeyboardVisible(tag: String) {
         repeat(3) { attempt ->
-            compose.onNodeWithTag(tag).performClick()
+            if (isKeyboardVisible() &&
+                runCatching { compose.onNodeWithTag(tag).assertIsFocused() }.isSuccess) return
+            // Use a real touch for IME QA rather than invoking click semantics.
+            compose.onNodeWithTag(tag).assertIsDisplayed().performTouchInput { click() }
+            compose.waitUntil(6_000) {
+                runCatching { compose.onNodeWithTag(tag).assertIsFocused() }.isSuccess
+            }
             compose.waitForIdle()
             try {
                 compose.waitUntil(6_000) { isKeyboardVisible() }
@@ -210,11 +219,13 @@ class NotesUiTest {
                         override suspend fun startInputMethod(
                             request: PlatformTextInputMethodRequest
                         ): Nothing {
-                            connection = request.createInputConnection(EditorInfo())
+                            val activeConnection = request.createInputConnection(EditorInfo())
+                            connection = activeConnection
                             try {
                                 awaitCancellation()
                             } finally {
-                                connection = null
+                                // An older session may finish after the next one starts.
+                                if (connection === activeConnection) connection = null
                             }
                         }
                     }
@@ -236,8 +247,12 @@ class NotesUiTest {
         compose.waitForIdle()
         compose.onNodeWithContentDescription("새 메모").performClick()
         compose.onNodeWithTag("note-title").performTextInput(title)
-        body.performClick()
-        compose.waitForIdle()
+        val previousConnection = compose.runOnIdle { connection }
+        body.performScrollTo().performTouchInput { click() }
+        compose.waitUntil(10_000) {
+            runCatching { body.assertIsFocused() }.isSuccess &&
+                compose.runOnIdle { connection != null && connection !== previousConnection }
+        }
         val input = compose.runOnIdle { checkNotNull(connection) }
 
         // Check each complete composing replacement after recomposition.
