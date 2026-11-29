@@ -436,6 +436,13 @@ class NotesUiTest {
         assertTrue("Snackbar must be above the bottom bar", snackbarBounds.bottom <= tabs.fetchSemanticsNode().boundsInRoot.top)
         compose.onNodeWithText("삭제 취소").performClick()
         compose.onNodeWithText("삭제 확인 메모").assertIsDisplayed()
+        compose.onNodeWithTag("note-title").assertDoesNotExist()
+        compose.onNodeWithText("삭제 확인 메모").performClick()
+        compose.onNodeWithTag("note-body").assertTextContains("복원할 본문")
+        scenario.close()
+        scenario = ActivityScenario.launch(MainActivity::class.java)
+        compose.waitForIdle()
+        compose.onNodeWithText("삭제 확인 메모").assertIsDisplayed()
     }
 
 

@@ -232,9 +232,6 @@ struct NotesView: View {
                     .safeAreaInset(edge: .bottom, spacing: 0) { destinationBar }
             }
         }
-        .onChange(of: destination) { _, page in
-            searchFocused = page == .search
-        }
         .toolbar {
             if destination != .settings {
                 ToolbarItem(placement: .topBarTrailing) {
@@ -284,9 +281,18 @@ struct NotesView: View {
                 get: { model.state.query },
                 set: { model.setQuery($0) }
             ))
+            .accessibilityIdentifier("notes-search-field")
             .focused($searchFocused)
             .submitLabel(.search)
             .onSubmit { searchFocused = false }
+            .task(id: destination) {
+                // Request focus from the mounted search field, not from the
+                // parent tab selection callback while the view is transitioning.
+                guard destination == .search else { return }
+                await Task.yield()
+                guard !Task.isCancelled, destination == .search else { return }
+                searchFocused = true
+            }
             if !model.state.query.isEmpty {
                 Button("검색어 지우기", systemImage: "xmark.circle.fill") { model.setQuery("") }
                     .labelStyle(.iconOnly)

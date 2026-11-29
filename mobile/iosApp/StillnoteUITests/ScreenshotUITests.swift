@@ -10,7 +10,14 @@ final class ScreenshotUITests: XCTestCase {
         let title = "AJ Notes UI QA"
         let body = "A synthetic note for screenshot comparison."
         func require(_ element: XCUIElement, _ name: String) {
-            XCTAssertTrue(element.waitForExistence(timeout: 15), "Missing: \(name)")
+            guard element.waitForExistence(timeout: 15) else {
+                let hierarchy = XCTAttachment(string: app.debugDescription)
+                hierarchy.name = "accessibility-hierarchy-\(name)"
+                hierarchy.lifetime = .keepAlways
+                add(hierarchy)
+                XCTFail("Missing: \(name)")
+                return
+            }
             let ready = XCTNSPredicateExpectation(predicate: NSPredicate(format: "hittable == true"), object: element)
             XCTAssertEqual(XCTWaiter.wait(for: [ready], timeout: 10), .completed, "Not visible: \(name)")
         }
@@ -22,6 +29,14 @@ final class ScreenshotUITests: XCTestCase {
         }
         func tab(_ name: String) -> XCUIElement {
             app.tabBars.buttons[name]
+        }
+        func selectTab(_ name: String) {
+            let button = tab(name)
+            require(button, "\(name) tab")
+            button.tap()
+            let selected = XCTNSPredicateExpectation(predicate: NSPredicate(format: "selected == true"), object: button)
+            XCTAssertEqual(XCTWaiter.wait(for: [selected], timeout: 10), .completed,
+                           "Tab did not become selected: \(name)")
         }
         let create = app.buttons["새 메모"]
         require(create, "Create note")
@@ -50,10 +65,11 @@ final class ScreenshotUITests: XCTestCase {
         require(list, "Back to list")
         list.tap()
 
-        let searchTab = tab("검색")
-        require(searchTab, "Search tab")
-        searchTab.tap()
-        let search = app.textFields["메모 검색"]
+        require(note, "Returned to home")
+        let dismiss = app.buttons["닫기"]
+        if dismiss.exists && dismiss.isHittable { dismiss.tap() }
+        selectTab("검색")
+        let search = app.textFields["notes-search-field"]
         require(search, "Search field")
         search.tap()
         search.typeText("UI QA")
@@ -61,9 +77,7 @@ final class ScreenshotUITests: XCTestCase {
         require(note, "Matching search result")
         capture("search")
         search.typeText("\n")
-        let settings = tab("설정")
-        require(settings, "Settings tab")
-        settings.tap()
+        selectTab("설정")
         require(app.buttons["백업 가져오기"], "Import backup")
         capture("settings")
     }

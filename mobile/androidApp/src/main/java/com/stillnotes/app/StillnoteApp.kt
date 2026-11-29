@@ -163,7 +163,19 @@ fun StillnoteApp(
                 },
                 action = {
                     if (model.platformMessage == null && state.canUndoDelete) {
-                        TextButton(onClick = { requestAction { store.undoDelete() } }, enabled = !state.saveFailed) {
+                        TextButton(onClick = {
+                            requestAction {
+                                val wasOnList = store.state.activeNote == null
+                                store.undoDelete()
+                                // Undo restores the active note in the shared store.
+                                // If invoked from the list, keep the user on that list
+                                // after a successful restore; preserve failure/undo state.
+                                if (wasOnList && !store.state.saveFailed &&
+                                    !store.state.canUndoDelete && store.state.activeNote != null) {
+                                    store.closeNote()
+                                }
+                            }
+                        }, enabled = !state.saveFailed) {
                             Text("삭제 취소", color = MaterialTheme.colorScheme.inversePrimary)
                         }
                     } else {
