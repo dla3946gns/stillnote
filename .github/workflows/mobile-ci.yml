@@ -236,6 +236,27 @@ jobs:
           test -n "$SDKMANAGER"
           yes | "$SDKMANAGER" --sdk_root="$SDK_ROOT" --licenses >/dev/null || true
           "$SDKMANAGER" --sdk_root="$SDK_ROOT" "platforms;android-37.0" "platforms;android-37.1" "build-tools;36.0.0"
+      - name: Resolve dependencies and build UI test APKs before emulator boot
+        working-directory: mobile
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p androidApp/build/qa-failure-artifacts
+          report=androidApp/build/qa-failure-artifacts/gradle-preflight
+          for attempt in 1 2 3; do
+            args=()
+            if (( attempt > 1 )); then args+=(--refresh-dependencies --info); fi
+            if bash ./gradlew :androidApp:assembleDebug :androidApp:assembleDebugAndroidTest --stacktrace "${args[@]}" 2>&1 | tee "$report-$attempt.log"; then
+              exit 0
+            fi
+            # Retry only dependency resolution failures, never compilation or test failures.
+            if ! grep -Eqi 'could not resolve plugin artifact|could not resolve all (files|dependencies|artifacts)|could not (GET|HEAD)|UnknownHostException|SocketTimeoutException' "$report-$attempt.log"; then
+              exit 1
+            fi
+            if (( attempt == 3 )); then exit 1; fi
+            echo "::warning::Gradle dependency resolution failed; retrying before emulator boot (attempt $attempt)"
+            sleep "$((attempt * 15))"
+          done
       - name: Run Compose UI journeys on Android emulator
         uses: reactivecircus/android-emulator-runner@v2
         with:
