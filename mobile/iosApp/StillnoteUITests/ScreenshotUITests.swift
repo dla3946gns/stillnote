@@ -54,6 +54,11 @@ final class ScreenshotUITests: XCTestCase {
         save.tap()
         let note = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", title)).firstMatch
         require(note, "Saved note")
+        let homeTab = tab("홈")
+        require(homeTab, "Home tab after save")
+        let statusDismiss = app.buttons["닫기"]
+        require(statusDismiss, "Saved status dismiss")
+        XCTAssertFalse(statusDismiss.frame.intersects(app.tabBars.firstMatch.frame), "Status action overlaps tab bar")
         capture("home")
         note.tap()
         require(titleField, "Saved editor")
@@ -75,6 +80,9 @@ final class ScreenshotUITests: XCTestCase {
         search.typeText("UI QA")
         XCTAssertEqual(search.value as? String, "UI QA")
         require(note, "Matching search result")
+        XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 10))
+        let hiddenTab = XCTNSPredicateExpectation(predicate: NSPredicate(format: "hittable == false"), object: tab("홈"))
+        XCTAssertEqual(XCTWaiter.wait(for: [hiddenTab], timeout: 10), .completed, "Tab bar remains interactive during keyboard input")
         capture("search")
         search.typeText("\n")
         selectTab("설정")
