@@ -9,17 +9,18 @@ final class ScreenshotUITests: XCTestCase {
 
         let title = "AJ Notes UI QA"
         let body = "A synthetic note for screenshot comparison."
-        func require(_ element: XCUIElement, _ name: String) {
-            guard element.waitForExistence(timeout: 15) else {
+        func require(_ element: XCUIElement, _ name: String, matching condition: String = "hittable == true",
+                     file: StaticString = #filePath, line: UInt = #line) {
+            let ready = XCTNSPredicateExpectation(predicate: NSPredicate(format: condition), object: element)
+            guard XCTWaiter.wait(for: [ready], timeout: 15) == .completed else {
                 let hierarchy = XCTAttachment(string: app.debugDescription)
                 hierarchy.name = "accessibility-hierarchy-\(name)"
                 hierarchy.lifetime = .keepAlways
                 add(hierarchy)
-                XCTFail("Missing: \(name)")
+                capture("failure-\(name)")
+                XCTFail("Timed out waiting for \(name) (\(condition))", file: file, line: line)
                 return
             }
-            let ready = XCTNSPredicateExpectation(predicate: NSPredicate(format: "hittable == true"), object: element)
-            XCTAssertEqual(XCTWaiter.wait(for: [ready], timeout: 10), .completed, "Not visible: \(name)")
         }
         func capture(_ name: String) {
             let attachment = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
@@ -30,13 +31,10 @@ final class ScreenshotUITests: XCTestCase {
         func tab(_ name: String) -> XCUIElement {
             app.tabBars.buttons[name]
         }
-        func selectTab(_ name: String) {
+        func tapTab(_ name: String) {
             let button = tab(name)
-            require(button, "\(name) tab")
+            XCTAssertTrue(button.waitForExistence(timeout: 15), "Missing tab: \(name)")
             button.tap()
-            let selected = XCTNSPredicateExpectation(predicate: NSPredicate(format: "selected == true"), object: button)
-            XCTAssertEqual(XCTWaiter.wait(for: [selected], timeout: 10), .completed,
-                           "Tab did not become selected: \(name)")
         }
         let create = app.buttons["새 메모"]
         require(create, "Create note")
@@ -71,22 +69,28 @@ final class ScreenshotUITests: XCTestCase {
         list.tap()
 
         require(note, "Returned to home")
-        let dismiss = app.buttons["닫기"]
-        if dismiss.exists && dismiss.isHittable { dismiss.tap() }
-        selectTab("검색")
+        if statusDismiss.exists {
+            statusDismiss.tap()
+            require(statusDismiss, "Saved status dismissed", matching: "exists == false")
+        }
+        tapTab("검색")
         let search = app.textFields["notes-search-field"]
         require(search, "Search field")
-        search.tap()
+        let keyboard = app.keyboards.firstMatch
+        XCTAssertTrue(keyboard.waitForExistence(timeout: 15), "Search keyboard did not open on entry")
         search.typeText("UI QA")
         XCTAssertEqual(search.value as? String, "UI QA")
         require(note, "Matching search result")
-        XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 10))
-        let hiddenTab = XCTNSPredicateExpectation(predicate: NSPredicate(format: "hittable == false"), object: tab("홈"))
-        XCTAssertEqual(XCTWaiter.wait(for: [hiddenTab], timeout: 10), .completed, "Tab bar remains interactive during keyboard input")
+        require(homeTab, "Home tab hidden during search input", matching: "hittable == false")
         capture("search")
         search.typeText("\n")
-        selectTab("설정")
+        require(keyboard, "Search keyboard dismissed", matching: "exists == false")
+        let searchTab = tab("검색")
+        require(searchTab, "Search tab restored after submit")
+        XCTAssertTrue(searchTab.isSelected)
+        tapTab("설정")
         require(app.buttons["백업 가져오기"], "Import backup")
+        XCTAssertTrue(tab("설정").isSelected)
         capture("settings")
     }
 }

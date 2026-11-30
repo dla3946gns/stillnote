@@ -11,6 +11,7 @@ struct NotesView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var destination: Destination = .home
     @FocusState private var searchFocused: Bool
+    @State private var keyboardVisible = false
     @State private var importing = false
     @State private var exporting = false
     @State private var backup = BackupDocument(content: "")
@@ -19,6 +20,10 @@ struct NotesView: View {
     @State private var fileError: String?
     @State private var pendingAction: PendingAction?
     @State private var confirmingUnsavedChanges = false
+
+    private var searchKeyboardVisible: Bool {
+        destination == .search && searchFocused && keyboardVisible
+    }
 
     private enum Destination: String, CaseIterable, Identifiable {
         case home = "홈"
@@ -89,6 +94,12 @@ struct NotesView: View {
             }
         }
         .foregroundStyle(Theme.ink)
+        .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)) { _ in
+            keyboardVisible = true
+        }
+        .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardDidHideNotification)) { _ in
+            keyboardVisible = false
+        }
         .onChange(of: model.activeID) { _, id in
             searchFocused = false
             compactColumn = id == nil ? .sidebar : .detail
@@ -194,7 +205,7 @@ struct NotesView: View {
                         .contentMargins(.bottom, 76, for: .scrollContent)
                 }
                 .overlay(alignment: .bottomTrailing) {
-                    if !searchFocused && !model.state.loadFailed && !model.state.saveFailed {
+                    if !searchKeyboardVisible && !model.state.loadFailed && !model.state.saveFailed {
                         Button {
                             request(.create)
                         } label: {
@@ -212,7 +223,7 @@ struct NotesView: View {
         }
         .background(Theme.cream)
         .safeAreaInset(edge: .bottom, spacing: 0) {
-            if !searchFocused { statusPanel }
+            if !searchKeyboardVisible { statusPanel }
         }
     }
 
@@ -222,7 +233,7 @@ struct NotesView: View {
                 TabView(selection: Binding(get: { destination }, set: { navigate(to: $0) })) {
                     ForEach(Destination.allCases) { page in
                         sidebarPage(page)
-                            .toolbar(searchFocused ? .hidden : .visible, for: .tabBar)
+                            .toolbar(page == .search && searchKeyboardVisible ? .hidden : .automatic, for: .tabBar)
                             .tabItem { Label(page.rawValue, systemImage: page.icon) }
                             .tag(page)
                     }
@@ -234,7 +245,7 @@ struct NotesView: View {
                     .id(destination)
                     .transition(reduceMotion ? .identity : .opacity)
                     .safeAreaInset(edge: .bottom, spacing: 0) {
-                        if !searchFocused { destinationBar }
+                        if !searchKeyboardVisible { destinationBar }
                     }
             }
         }
