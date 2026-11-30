@@ -83,12 +83,12 @@ struct NotesView: View {
                     delete: { request(.delete(note.id)) }
                 )
                     .id(note.id)
+                    .safeAreaInset(edge: .bottom, spacing: 0) { statusPanel }
             } else {
                 emptyEditor
             }
         }
         .foregroundStyle(Theme.ink)
-        .safeAreaInset(edge: .bottom, spacing: 0) { statusPanel }
         .onChange(of: model.activeID) { _, id in
             searchFocused = false
             compactColumn = id == nil ? .sidebar : .detail
@@ -211,6 +211,9 @@ struct NotesView: View {
             }
         }
         .background(Theme.cream)
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            if !searchFocused { statusPanel }
+        }
     }
 
     private var sidebar: some View {
@@ -219,6 +222,7 @@ struct NotesView: View {
                 TabView(selection: Binding(get: { destination }, set: { navigate(to: $0) })) {
                     ForEach(Destination.allCases) { page in
                         sidebarPage(page)
+                            .toolbar(searchFocused ? .hidden : .visible, for: .tabBar)
                             .tabItem { Label(page.rawValue, systemImage: page.icon) }
                             .tag(page)
                     }
@@ -229,7 +233,9 @@ struct NotesView: View {
                 sidebarPage(destination)
                     .id(destination)
                     .transition(reduceMotion ? .identity : .opacity)
-                    .safeAreaInset(edge: .bottom, spacing: 0) { destinationBar }
+                    .safeAreaInset(edge: .bottom, spacing: 0) {
+                        if !searchFocused { destinationBar }
+                    }
             }
         }
         .toolbar {
