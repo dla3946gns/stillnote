@@ -4,6 +4,11 @@
 set -uo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 
+# System crash and ANR dialogs can take window focus away from the app under
+# test (for example, when Pixel Launcher is busy after emulator startup).
+# Instrumentation still fails if the app process crashes or its checks fail.
+adb shell settings put global hide_error_dialogs 1 || exit 1
+
 # Headless emulator images may leave the IME service disabled or have no
 # default selected. That causes InsetsController.show(ime()) to fail at
 # PHASE_CLIENT_REQUEST_IME_SHOW even though the Compose text field has focus.
@@ -61,6 +66,22 @@ bash ./gradlew :androidApp:connectedDebugAndroidTest "${failure_capture_args[@]}
 dark_exit=$?
 if [[ "$dark_exit" -ne 0 ]]; then save_failure_artifacts dark || exit 1; fi
 echo "::endgroup::"
+
+# Keep memory samples in the existing emulator QA artifact, including on failure.
+mkdir -p androidApp/build/qa-failure-artifacts
+memory_report="androidApp/build/qa-failure-artifacts/process-memory.txt"
+adb logcat -d -v brief -s AJNotesMemoryQA:I '*:S' > "$memory_report" || exit 1
+cat "$memory_report"
+if [[ "$light_exit" -eq 0 && "$dark_exit" -eq 0 ]]; then
+    for theme in light dark; do
+        for cycles in 0 5 10 15 20; do
+            if ! grep -q "theme=$theme cycles=$cycles pss_kib=" "$memory_report"; then
+                echo "::error::Missing process memory sample ($theme, cycles=$cycles)"
+                exit 1
+            fi
+        done
+    done
+fi
 
 # MediaStore screenshots survive test-runner uninstall/reinstall cycles.
 mkdir -p androidApp/build/qa-screenshots

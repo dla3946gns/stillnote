@@ -13,6 +13,7 @@ on:
       - '.github/workflows/ios-ci.yml'
       - '.github/scripts/check-ios-simulator.sh'
       - '.github/scripts/build-ios-device-ipa.sh'
+      - '.github/scripts/capture-ios-ui.sh'
   workflow_dispatch:
 
 permissions:
@@ -39,7 +40,9 @@ jobs:
         run: bash .github/scripts/check-ios-simulator.sh build
       - name: Install and launch on iPhone simulator
         run: bash .github/scripts/check-ios-simulator.sh launch
-      - name: Upload simulator app, build logs and launch screenshot
+      - name: Capture real iOS UI in light and dark appearances
+        run: bash .github/scripts/capture-ios-ui.sh
+      - name: Upload simulator app, build logs and UI screenshots
         if: always()
         uses: actions/upload-artifact@v4
         with:

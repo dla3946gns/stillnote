@@ -22,6 +22,8 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import kotlinx.coroutines.awaitCancellation
 import androidx.compose.ui.test.ComposeTimeoutException
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsFocused
+import androidx.compose.ui.test.click
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.captureToImage
@@ -34,6 +36,7 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTextReplacement
+import androidx.compose.ui.test.performTouchInput
 import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
@@ -97,7 +100,13 @@ class NotesUiTest {
      */
     private fun tapUntilKeyboardVisible(tag: String) {
         repeat(3) { attempt ->
-            compose.onNodeWithTag(tag).performClick()
+            if (isKeyboardVisible() &&
+                runCatching { compose.onNodeWithTag(tag).assertIsFocused() }.isSuccess) return
+            // Use a real touch for IME QA rather than invoking click semantics.
+            compose.onNodeWithTag(tag).assertIsDisplayed().performTouchInput { click() }
+            compose.waitUntil(6_000) {
+                runCatching { compose.onNodeWithTag(tag).assertIsFocused() }.isSuccess
+            }
             compose.waitForIdle()
             try {
                 compose.waitUntil(6_000) { isKeyboardVisible() }
@@ -210,11 +219,13 @@ class NotesUiTest {
                         override suspend fun startInputMethod(
                             request: PlatformTextInputMethodRequest
                         ): Nothing {
-                            connection = request.createInputConnection(EditorInfo())
+                            val activeConnection = request.createInputConnection(EditorInfo())
+                            connection = activeConnection
                             try {
                                 awaitCancellation()
                             } finally {
-                                connection = null
+                                // An older session may finish after the next one starts.
+                                if (connection === activeConnection) connection = null
                             }
                         }
                     }
@@ -236,8 +247,12 @@ class NotesUiTest {
         compose.waitForIdle()
         compose.onNodeWithContentDescription("새 메모").performClick()
         compose.onNodeWithTag("note-title").performTextInput(title)
-        body.performClick()
-        compose.waitForIdle()
+        val previousConnection = compose.runOnIdle { connection }
+        body.performScrollTo().performTouchInput { click() }
+        compose.waitUntil(10_000) {
+            runCatching { body.assertIsFocused() }.isSuccess &&
+                compose.runOnIdle { connection != null && connection !== previousConnection }
+        }
         val input = compose.runOnIdle { checkNotNull(connection) }
 
         // Check each complete composing replacement after recomposition.
@@ -274,16 +289,13 @@ class NotesUiTest {
 
         body.performTextReplacement("복구할 문단")
         body.performTextReplacement("남은 문장")
-        compose.onNodeWithContentDescription("메모 메뉴").performClick()
-        compose.onNodeWithText("본문 되돌리기").performClick()
+        compose.onNodeWithContentDescription("본문 되돌리기").performClick()
         body.assertTextContains("복구할 문단")
 
-        compose.onNodeWithContentDescription("메모 메뉴").performClick()
-        compose.onNodeWithText("본문 다시 실행").performClick()
+        compose.onNodeWithContentDescription("본문 다시 실행").performClick()
         body.assertTextContains("남은 문장")
 
-        compose.onNodeWithContentDescription("메모 메뉴").performClick()
-        compose.onNodeWithText("본문 되돌리기").performClick()
+        compose.onNodeWithContentDescription("본문 되돌리기").performClick()
         saveDraft()
         compose.onNodeWithText("편집 이력 테스트").performClick()
         body.assertTextContains("복구할 문단")
@@ -292,9 +304,8 @@ class NotesUiTest {
         compose.onNodeWithContentDescription("메모 고정").performClick()
         compose.onNodeWithText("버리기").performClick()
         body.assertTextContains("복구할 문단")
-        compose.onNodeWithContentDescription("메모 메뉴").performClick()
-        compose.onNodeWithText("본문 되돌리기").assertIsNotEnabled()
-        compose.onNodeWithText("본문 다시 실행").assertIsNotEnabled()
+        compose.onNodeWithContentDescription("본문 되돌리기").assertIsNotEnabled()
+        compose.onNodeWithContentDescription("본문 다시 실행").assertIsNotEnabled()
     }
 
     @Test
@@ -363,12 +374,8 @@ class NotesUiTest {
         saveNew("첫 번째 메모", "여행 계획")
         saveNew("둘째 메모", "커피 기록")
 
+        compose.onNodeWithText("검색").performClick()
         val search = compose.onNodeWithTag("notes-search").assertIsDisplayed()
-        assertTrue(
-            "Search should stay below the note list",
-            search.fetchSemanticsNode().boundsInRoot.top >
-                compose.onNodeWithText("둘째 메모").fetchSemanticsNode().boundsInRoot.bottom
-        )
         search.performTextInput("여행")
         compose.onNodeWithText("첫 번째 메모").assertExists()
         compose.onNodeWithText("둘째 메모").assertDoesNotExist()
@@ -399,6 +406,8 @@ class NotesUiTest {
         compose.onNodeWithContentDescription("메모 고정").performClick()
         compose.onNodeWithContentDescription("목록").performClick()
 
+        compose.onNodeWithText("고정된 메모").assertIsDisplayed()
+        compose.onNodeWithText("최근 메모").assertIsDisplayed()
         compose.onNodeWithContentDescription("고정 메모").performClick()
         compose.onNodeWithText("고정할 메모").assertIsDisplayed()
         compose.onNodeWithText("일반 메모").assertDoesNotExist()
@@ -419,17 +428,52 @@ class NotesUiTest {
         compose.onNodeWithText("메모 삭제").performClick()
         compose.onNodeWithText("삭제").performClick()
         compose.onNodeWithText("아직 메모가 없어요").assertIsDisplayed()
-        compose.onNodeWithText("삭제 취소").performClick()
+        val snackbar = compose.onNodeWithTag("notes-snackbar").assertIsDisplayed()
+        val fab = compose.onNodeWithTag("notes-fab").assertIsDisplayed()
+        val tabs = compose.onNodeWithTag("notes-bottom-bar").assertIsDisplayed()
+        val snackbarBounds = snackbar.fetchSemanticsNode().boundsInRoot
+        assertTrue("Snackbar must be below the FAB", fab.fetchSemanticsNode().boundsInRoot.bottom <= snackbarBounds.top)
+        assertTrue("Snackbar must be above the bottom bar", snackbarBounds.bottom <= tabs.fetchSemanticsNode().boundsInRoot.top)
+        val undo = compose.onNodeWithTag("notes-snackbar-action").assertIsDisplayed()
+        val dismiss = compose.onNodeWithTag("notes-snackbar-dismiss").assertIsDisplayed()
+        val message = compose.onNodeWithTag("notes-snackbar-message").assertIsDisplayed()
+        undo.assertTextContains("삭제 취소")
+        val undoBounds = undo.fetchSemanticsNode().boundsInRoot
+        val dismissBounds = dismiss.fetchSemanticsNode().boundsInRoot
+        val messageBounds = message.fetchSemanticsNode().boundsInRoot
+        fun inside(bounds: androidx.compose.ui.geometry.Rect) =
+            bounds.width > 0 && bounds.height > 0 &&
+                bounds.left >= snackbarBounds.left && bounds.right <= snackbarBounds.right &&
+                bounds.top >= snackbarBounds.top && bounds.bottom <= snackbarBounds.bottom
+        assertTrue("Undo must be fully inside the snackbar", inside(undoBounds))
+        assertTrue("Dismiss must be fully inside the snackbar", inside(dismissBounds))
+        assertTrue("Message must be fully inside the snackbar", inside(messageBounds))
+        assertTrue("Undo and dismiss must not overlap", !undoBounds.overlaps(dismissBounds))
+        assertTrue("Message and undo must not overlap", !messageBounds.overlaps(undoBounds))
+        assertTrue("Message and dismiss must not overlap", !messageBounds.overlaps(dismissBounds))
+        captureStoreListing("qa-snackbar")
+        // A semantics click can invoke an off-screen action. Require a real
+        // pointer tap so the regression covers what the user can actually do.
+        undo.performTouchInput { click() }
+        compose.onNodeWithText("메모를 복원했어요.").assertIsDisplayed()
+        compose.onNodeWithText("삭제 확인 메모").assertIsDisplayed()
+        compose.onNodeWithTag("note-title").assertDoesNotExist()
+        compose.onNodeWithText("삭제 확인 메모").performClick()
+        compose.onNodeWithTag("note-body").assertTextContains("복원할 본문")
+        scenario.close()
+        scenario = ActivityScenario.launch(MainActivity::class.java)
+        compose.waitForIdle()
         compose.onNodeWithText("삭제 확인 메모").assertIsDisplayed()
     }
 
 
     @Test
     fun searchAndEditorRemainUsableWithTheKeyboardOpen() {
+        compose.onNodeWithText("검색").performClick()
         // Regression for a collapsed UI with adjustResize and a visible IME.
         tapUntilKeyboardVisible("notes-search")
         compose.onNodeWithTag("notes-search").assertIsDisplayed()
-        compose.onNodeWithTag("notes-search").performTextInput("검색 키보드")
+        compose.onNodeWithTag("notes-search").performTextInput("키보드")
         compose.onNodeWithTag("notes-search").assertIsDisplayed()
         captureKeyboardLayout("keyboard-list")
 
@@ -453,8 +497,66 @@ class NotesUiTest {
     }
 
     @Test
-    fun privacyPolicyIsReadableOfflineFromNotesMenu() {
-        compose.onNodeWithContentDescription("더보기").performClick()
+    fun repeatedTabTransitionsRecordProcessMemory() {
+        saveNew("메모리 측정 샘플", "반복 화면 전환 테스트")
+        val night = (targetContext().resources.configuration.uiMode
+            and Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES
+        val theme = if (night) "dark" else "light"
+        fun awaitDisplayed(text: String) {
+            // Compose idleness does not guarantee that the asynchronous system
+            // IME insets and the AnimatedContent layout have both settled.
+            compose.waitUntil(10_000) {
+                runCatching { compose.onNodeWithText(text).assertIsDisplayed() }.isSuccess
+            }
+            compose.onNodeWithText(text).assertIsDisplayed()
+        }
+        fun cycle() {
+            awaitDisplayed("검색")
+            compose.onNodeWithText("검색").performClick()
+            compose.onNodeWithTag("notes-search").assertIsDisplayed()
+            // Wait for the actual IME show before requesting hide; otherwise a
+            // late show request can shrink the settings screen after navigation.
+            try {
+                compose.waitUntil(6_000) { isKeyboardVisible() }
+            } catch (_: ComposeTimeoutException) {
+                tapUntilKeyboardVisible("notes-search")
+            }
+            scenario.onActivity { activity ->
+                activity.window.decorView.windowInsetsController?.hide(WindowInsets.Type.ime())
+            }
+            compose.waitUntil(10_000) { !isKeyboardVisible() }
+            awaitDisplayed("설정")
+            compose.onNodeWithText("설정").performClick()
+            awaitDisplayed("앱 설정")
+            awaitDisplayed("백업 가져오기")
+            compose.onNodeWithText("홈").performClick()
+            awaitDisplayed("메모리 측정 샘플")
+            compose.waitForIdle()
+        }
+        fun sample(cycles: Int) {
+            val info = android.os.Debug.MemoryInfo()
+            android.os.Debug.getMemoryInfo(info)
+            val rss = File("/proc/self/status").useLines { lines ->
+                lines.firstOrNull { it.startsWith("VmRSS:") }
+                    ?.substringAfter(':')?.trim()?.substringBefore(' ')?.toLongOrNull()
+            }
+            android.util.Log.i("AJNotesMemoryQA",
+                "theme=$theme cycles=$cycles pss_kib=${info.totalPss} rss_kib=${rss ?: -1}")
+            assertTrue("PSS must be reported", info.totalPss > 0)
+        }
+        // Warm up composition and IME resources; no forced GC or bitmap captures.
+        repeat(3) { cycle() }
+        sample(0)
+        repeat(4) { batch ->
+            repeat(5) { cycle() }
+            sample((batch + 1) * 5)
+        }
+        // Samples are diagnostic; no arbitrary device-dependent memory threshold.
+    }
+
+    @Test
+    fun privacyPolicyIsReadableOfflineFromSettings() {
+        compose.onNodeWithText("설정").performClick()
         compose.onNodeWithText("개인정보처리방침").performClick()
         compose.onNodeWithTag("privacy-policy-body").assertIsDisplayed()
         compose.onNodeWithTag("privacy-policy-body")
@@ -464,7 +566,9 @@ class NotesUiTest {
 
         compose.onNodeWithTag("privacy-policy-close").performClick()
         compose.onNodeWithTag("privacy-policy-body").assertDoesNotExist()
-        compose.onNodeWithTag("notes-search").assertIsDisplayed()
+        compose.onNodeWithText("백업 가져오기").assertIsDisplayed()
+        compose.onNodeWithText("홈").performClick()
+        compose.onNodeWithText("아직 메모가 없어요").assertIsDisplayed()
     }
 
     @Test
