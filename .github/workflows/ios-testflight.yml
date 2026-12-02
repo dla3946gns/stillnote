@@ -54,6 +54,8 @@ jobs:
     name: Read-only App Store version preflight
     if: github.ref == 'refs/heads/main' && (inputs.upload || inputs.submit_review)
     runs-on: ubuntu-24.04
+    outputs:
+      version: ${{ steps.version.outputs.value }}
     timeout-minutes: 5
     environment: ios-testflight
     steps:
@@ -119,7 +121,7 @@ jobs:
         id: archive
         shell: bash
         env:
-          STORE_VERSION: ${{ inputs.marketing_version }}
+          STORE_VERSION: ${{ needs.preflight.outputs.version || inputs.marketing_version }}
         run: |
           xcodebuild -version
           chmod +x mobile/gradlew
@@ -127,6 +129,11 @@ jobs:
           if [[ -n "$STORE_VERSION" ]]; then
             [[ "$STORE_VERSION" =~ ^[0-9]+(\.[0-9]+){0,2}$ ]]
             settings+=("MARKETING_VERSION=$STORE_VERSION")
+          fi
+          build_number="$GITHUB_RUN_NUMBER.$GITHUB_RUN_ATTEMPT"
+          if [[ "$GITHUB_WORKFLOW" == 'AJ Notes parallel release preparation' ]]; then
+            # Separate numbering namespace from direct TestFlight dispatches.
+            build_number="$GITHUB_RUN_NUMBER.99.$GITHUB_RUN_ATTEMPT"
           fi
           xcodebuild archive \
             -project mobile/iosApp/Stillnote.xcodeproj \
@@ -136,13 +143,13 @@ jobs:
             -archivePath "$RUNNER_TEMP/AJNotes.xcarchive" \
             DEVELOPMENT_TEAM=R8P3TN6FZS \
             CODE_SIGN_IDENTITY=- AD_HOC_CODE_SIGNING_ALLOWED=YES \
-            CURRENT_PROJECT_VERSION="$GITHUB_RUN_NUMBER.$GITHUB_RUN_ATTEMPT" "${settings[@]}"
+            CURRENT_PROJECT_VERSION="$build_number" "${settings[@]}"
           info="$RUNNER_TEMP/AJNotes.xcarchive/Products/Applications/Stillnote.app/Info.plist"
           [[ "$(/usr/libexec/PlistBuddy -c 'Print CFBundleIdentifier' "$info")" == com.stillnotes.app ]]
           version=$(/usr/libexec/PlistBuddy -c 'Print CFBundleShortVersionString' "$info")
           build=$(/usr/libexec/PlistBuddy -c 'Print CFBundleVersion' "$info")
           [[ "$version" =~ ^[0-9]+(\.[0-9]+){0,2}$ && "$version" == "${STORE_VERSION:-$version}" ]]
-          [[ "$build" == "$GITHUB_RUN_NUMBER.$GITHUB_RUN_ATTEMPT" ]]
+          [[ "$build" == "$build_number" ]]
           echo "version=$version" >> "$GITHUB_OUTPUT"
           echo "build_number=$build" >> "$GITHUB_OUTPUT"
           /usr/libexec/PlistBuddy -c 'Print CFBundleIcons:CFBundlePrimaryIcon' "$info"
