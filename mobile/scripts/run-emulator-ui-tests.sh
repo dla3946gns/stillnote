@@ -62,7 +62,7 @@ echo "::endgroup::"
 
 echo "::group::Android UI tests (dark)"
 adb shell cmd uimode night yes
-bash ./gradlew :androidApp:connectedDebugAndroidTest "${failure_capture_args[@]}" --rerun-tasks --stacktrace
+bash ./gradlew :androidApp:connectedDebugAndroidTest --rerun "${failure_capture_args[@]}" --stacktrace
 dark_exit=$?
 if [[ "$dark_exit" -ne 0 ]]; then save_failure_artifacts dark || exit 1; fi
 echo "::endgroup::"
