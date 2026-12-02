@@ -65,7 +65,8 @@ jobs:
             jq -e --arg sha "$EXPECTED_SHA" '
               .status == "completed" and .conclusion == "success" and
               .event == "workflow_dispatch" and .head_branch == "main" and
-              .head_sha == $sha and .path == ".github/workflows/android-release.yml"
+              .head_sha == $sha and
+              (.path == ".github/workflows/android-release.yml" or .path == ".github/workflows/release-pipeline.yml")
             ' >/dev/null || { echo '::error::Release run does not match signing workflow'; exit 1; }
           git fetch origin main --depth=100
           git cat-file -e "$EXPECTED_SHA^{commit}"
