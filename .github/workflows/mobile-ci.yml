@@ -27,6 +27,9 @@ jobs:
         with:
           distribution: temurin
           java-version: '17'
+      - uses: gradle/actions/setup-gradle@748248ddd2a24f49513d8f472f81c3a07d4d50e1 # v4.4.4
+        with:
+          cache-read-only: ${{ github.ref == 'refs/heads/main' && github.event_name != 'workflow_dispatch' }}
       - name: Validate offline signing setup with ephemeral keys (no secrets)
         run: python3 -m unittest discover -s scripts -p 'test_setup_stillnote_signing.py' -v
       - name: Install Android SDK platform
@@ -36,8 +39,14 @@ jobs:
           SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
           SDKMANAGER="$(find "$SDK_ROOT/cmdline-tools" -type f -name sdkmanager -print -quit)"
           test -n "$SDKMANAGER" || { echo 'Android SDK command-line tools missing'; exit 1; }
-          yes | "$SDKMANAGER" --sdk_root="$SDK_ROOT" --licenses >/dev/null || true
-          "$SDKMANAGER" --sdk_root="$SDK_ROOT" "platforms;android-37.0" "platforms;android-37.1" "build-tools;36.0.0"
+          missing=()
+          for package in 'platforms;android-37.0' 'platforms;android-37.1' 'build-tools;36.0.0'; do
+            [[ -f "$SDK_ROOT/${package/;/\/}/package.xml" ]] || missing+=("$package")
+          done
+          if (( ${#missing[@]} )); then
+            yes | "$SDKMANAGER" --sdk_root="$SDK_ROOT" --licenses >/dev/null || true
+            "$SDKMANAGER" --sdk_root="$SDK_ROOT" "${missing[@]}"
+          fi
       - name: Verify offline and public privacy policy match
         run: python3 scripts/verify-privacy-policy.py
       - name: Validate Google Play listing metadata
@@ -167,6 +176,9 @@ jobs:
         with:
           distribution: temurin
           java-version: '17'
+      - uses: gradle/actions/setup-gradle@748248ddd2a24f49513d8f472f81c3a07d4d50e1 # v4.4.4
+        with:
+          cache-read-only: ${{ github.ref == 'refs/heads/main' && github.event_name != 'workflow_dispatch' }}
       - name: Install compilation SDK
         shell: bash
         run: |
@@ -174,8 +186,14 @@ jobs:
           SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
           SDKMANAGER="$(find "$SDK_ROOT/cmdline-tools" -type f -name sdkmanager -print -quit)"
           test -n "$SDKMANAGER"
-          yes | "$SDKMANAGER" --sdk_root="$SDK_ROOT" --licenses >/dev/null || true
-          "$SDKMANAGER" --sdk_root="$SDK_ROOT" "platforms;android-37.0" "platforms;android-37.1" "build-tools;36.0.0"
+          missing=()
+          for package in 'platforms;android-37.0' 'platforms;android-37.1' 'build-tools;36.0.0'; do
+            [[ -f "$SDK_ROOT/${package/;/\/}/package.xml" ]] || missing+=("$package")
+          done
+          if (( ${#missing[@]} )); then
+            yes | "$SDKMANAGER" --sdk_root="$SDK_ROOT" --licenses >/dev/null || true
+            "$SDKMANAGER" --sdk_root="$SDK_ROOT" "${missing[@]}"
+          fi
       - name: Build existing-main APK and its UI test APK
         working-directory: baseline/mobile
         run: bash ./gradlew :androidApp:assembleDebug :androidApp:assembleDebugAndroidTest --stacktrace
@@ -219,6 +237,9 @@ jobs:
         with:
           distribution: temurin
           java-version: '17'
+      - uses: gradle/actions/setup-gradle@748248ddd2a24f49513d8f472f81c3a07d4d50e1 # v4.4.4
+        with:
+          cache-read-only: ${{ github.ref == 'refs/heads/main' && github.event_name != 'workflow_dispatch' }}
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
@@ -234,8 +255,14 @@ jobs:
           SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
           SDKMANAGER="$(find "$SDK_ROOT/cmdline-tools" -type f -name sdkmanager -print -quit)"
           test -n "$SDKMANAGER"
-          yes | "$SDKMANAGER" --sdk_root="$SDK_ROOT" --licenses >/dev/null || true
-          "$SDKMANAGER" --sdk_root="$SDK_ROOT" "platforms;android-37.0" "platforms;android-37.1" "build-tools;36.0.0"
+          missing=()
+          for package in 'platforms;android-37.0' 'platforms;android-37.1' 'build-tools;36.0.0'; do
+            [[ -f "$SDK_ROOT/${package/;/\/}/package.xml" ]] || missing+=("$package")
+          done
+          if (( ${#missing[@]} )); then
+            yes | "$SDKMANAGER" --sdk_root="$SDK_ROOT" --licenses >/dev/null || true
+            "$SDKMANAGER" --sdk_root="$SDK_ROOT" "${missing[@]}"
+          fi
       - name: Resolve dependencies and build UI test APKs before emulator boot
         working-directory: mobile
         shell: bash
@@ -266,11 +293,14 @@ jobs:
           profile: pixel_4
           disable-animations: true
           script: bash mobile/scripts/run-emulator-ui-tests.sh
+      - uses: astral-sh/setup-uv@ae62891fec2bb8e7d6c99fc78c9fec3a63790f8d # v10.0.0
+        with:
+          version: '0.13.11'
+          enable-cache: false
       - name: Build Google Play icon, feature art, and authentic app screenshots
         working-directory: mobile
         run: |
-          python3 -m pip install --disable-pip-version-check pillow==11.3.0 cairosvg==2.8.2
-          python3 scripts/build-play-assets.py --output androidApp/build/play-store --screenshots androidApp/build/qa-screenshots
+          uv run --no-project --with pillow==11.3.0 --with cairosvg==2.8.2 python scripts/build-play-assets.py --output androidApp/build/play-store --screenshots androidApp/build/qa-screenshots
       - name: Upload Google Play artwork and real Android screenshot candidates
         uses: actions/upload-artifact@v4
         with:
