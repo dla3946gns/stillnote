@@ -1,6 +1,23 @@
 name: AJ Notes TestFlight
 
 on:
+  workflow_call:
+    inputs:
+      upload:
+        type: boolean
+        default: false
+      internal_only:
+        type: boolean
+        default: true
+      submit_review:
+        type: boolean
+        default: false
+      marketing_version:
+        type: string
+        default: ''
+      export_compliance:
+        type: string
+        default: preserve
   workflow_dispatch:
     inputs:
       upload:
@@ -33,8 +50,53 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  preflight:
+    name: Read-only App Store version preflight
+    if: github.ref == 'refs/heads/main' && (inputs.upload || inputs.submit_review)
+    runs-on: ubuntu-24.04
+    outputs:
+      version: ${{ steps.version.outputs.value }}
+      build_major: ${{ steps.eligibility.outputs.build_major }}
+    timeout-minutes: 5
+    environment: ios-testflight
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: Resolve version before archive
+        id: version
+        env:
+          REQUESTED_VERSION: ${{ inputs.marketing_version }}
+        run: |
+          set -euo pipefail
+          version="$REQUESTED_VERSION"
+          if [[ -z "$version" ]]; then
+            version=$(sed -nE 's/^[[:space:]]*MARKETING_VERSION = ([0-9.]+);/\1/p' mobile/iosApp/Stillnote.xcodeproj/project.pbxproj | sort -u)
+          fi
+          [[ "$version" =~ ^[0-9]+(\.[0-9]+){0,2}$ ]] || { echo "::error::Invalid or ambiguous iOS marketing version"; exit 1; }
+          echo "value=$version" >> "$GITHUB_OUTPUT"
+      - name: Install verified App Store Connect CLI
+        working-directory: ${{ runner.temp }}
+        run: |
+          curl --fail --silent --show-error --location --retry 3 --output asc \
+            https://github.com/rorkai/App-Store-Connect-CLI/releases/download/7.4.0/asc_7.4.0_linux_amd64
+          echo '509b586ff23a97370d271389656f99ea65019c0d84697916b58eef3db4073ca3  asc' | sha256sum --check
+          chmod 700 asc
+          echo "$RUNNER_TEMP" >> "$GITHUB_PATH"
+      - name: Verify eligibility without store writes
+        id: eligibility
+        env:
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+          ASC_PRIVATE_KEY: ${{ secrets.ASC_PRIVATE_KEY }}
+          ASC_READ_ONLY: '1'
+          STORE_MODE: preflight-upload
+          STORE_VERSION: ${{ steps.version.outputs.value }}
+        run: bash mobile/scripts/app_store_ci.sh
+
   testflight:
-    if: github.ref == 'refs/heads/main'
+    needs: preflight
+    if: always() && !cancelled() && github.ref == 'refs/heads/main' && (needs.preflight.result == 'success' || (!inputs.upload && !inputs.submit_review && needs.preflight.result == 'skipped'))
     environment: ios-testflight
     runs-on: xcode-27
     timeout-minutes: 45
@@ -49,11 +111,20 @@ jobs:
         with:
           distribution: temurin
           java-version: '17'
+      - uses: gradle/actions/setup-gradle@748248ddd2a24f49513d8f472f81c3a07d4d50e1 # v4.4.4
+        with:
+          cache-read-only: true
+      - name: Restore Kotlin Native toolchain dependencies
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: ~/.konan/dependencies
+          key: konan-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('mobile/gradle/libs.versions.toml', 'mobile/gradle/wrapper/gradle-wrapper.properties') }}
       - name: Archive AJ Notes for iPhone
         id: archive
         shell: bash
         env:
-          STORE_VERSION: ${{ inputs.marketing_version }}
+          STORE_VERSION: ${{ needs.preflight.outputs.version || inputs.marketing_version }}
+          BUILD_MAJOR: ${{ needs.preflight.outputs.build_major }}
         run: |
           xcodebuild -version
           chmod +x mobile/gradlew
@@ -62,6 +133,9 @@ jobs:
             [[ "$STORE_VERSION" =~ ^[0-9]+(\.[0-9]+){0,2}$ ]]
             settings+=("MARKETING_VERSION=$STORE_VERSION")
           fi
+          build_major="${BUILD_MAJOR:-$GITHUB_RUN_NUMBER}"
+          [[ "$build_major" =~ ^[1-9][0-9]*$ ]]
+          build_number="$build_major.$GITHUB_RUN_ATTEMPT"
           xcodebuild archive \
             -project mobile/iosApp/Stillnote.xcodeproj \
             -scheme Stillnote \
@@ -70,13 +144,13 @@ jobs:
             -archivePath "$RUNNER_TEMP/AJNotes.xcarchive" \
             DEVELOPMENT_TEAM=R8P3TN6FZS \
             CODE_SIGN_IDENTITY=- AD_HOC_CODE_SIGNING_ALLOWED=YES \
-            CURRENT_PROJECT_VERSION="$GITHUB_RUN_NUMBER.$GITHUB_RUN_ATTEMPT" "${settings[@]}"
+            CURRENT_PROJECT_VERSION="$build_number" "${settings[@]}"
           info="$RUNNER_TEMP/AJNotes.xcarchive/Products/Applications/Stillnote.app/Info.plist"
           [[ "$(/usr/libexec/PlistBuddy -c 'Print CFBundleIdentifier' "$info")" == com.stillnotes.app ]]
           version=$(/usr/libexec/PlistBuddy -c 'Print CFBundleShortVersionString' "$info")
           build=$(/usr/libexec/PlistBuddy -c 'Print CFBundleVersion' "$info")
           [[ "$version" =~ ^[0-9]+(\.[0-9]+){0,2}$ && "$version" == "${STORE_VERSION:-$version}" ]]
-          [[ "$build" == "$GITHUB_RUN_NUMBER.$GITHUB_RUN_ATTEMPT" ]]
+          [[ "$build" == "$build_number" ]]
           echo "version=$version" >> "$GITHUB_OUTPUT"
           echo "build_number=$build" >> "$GITHUB_OUTPUT"
           /usr/libexec/PlistBuddy -c 'Print CFBundleIcons:CFBundlePrimaryIcon' "$info"

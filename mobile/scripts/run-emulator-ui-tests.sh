@@ -8,6 +8,9 @@ cd "$(dirname "${BASH_SOURCE[0]}")/.."
 # test (for example, when Pixel Launcher is busy after emulator startup).
 # Instrumentation still fails if the app process crashes or its checks fail.
 adb shell settings put global hide_error_dialogs 1 || exit 1
+# A boot-complete emulator can still have its lock screen in front of the app.
+adb shell input keyevent KEYCODE_WAKEUP || exit 1
+adb shell wm dismiss-keyguard || exit 1
 
 # Headless emulator images may leave the IME service disabled or have no
 # default selected. That causes InsetsController.show(ime()) to fail at
@@ -48,9 +51,14 @@ save_failure_artifacts() {
     local theme="$1"
     local output="androidApp/build/outputs/connected_android_test_additional_output"
     local destination="androidApp/build/qa-failure-artifacts/$theme"
+    mkdir -p "$destination" || return 1
     if [[ -d "$output" ]]; then
-        mkdir -p "$destination" && cp -a "$output/." "$destination/"
+        cp -a "$output/." "$destination/" || return 1
     fi
+    # Capture the platform input-method state, including window focus, on failure.
+    adb shell dumpsys input_method > "$destination/input-method.txt" || true
+    adb shell dumpsys window > "$destination/window.txt" || true
+    adb logcat -d -v threadtime -s AJNotesImeQA:V ImeTracker:V InputMethodManager:V '*:S' > "$destination/ime-logcat.txt" || true
 }
 
 echo "::group::Android UI tests (light)"
@@ -62,7 +70,7 @@ echo "::endgroup::"
 
 echo "::group::Android UI tests (dark)"
 adb shell cmd uimode night yes
-bash ./gradlew :androidApp:connectedDebugAndroidTest "${failure_capture_args[@]}" --rerun-tasks --stacktrace
+bash ./gradlew :androidApp:connectedDebugAndroidTest --rerun "${failure_capture_args[@]}" --stacktrace
 dark_exit=$?
 if [[ "$dark_exit" -ne 0 ]]; then save_failure_artifacts dark || exit 1; fi
 echo "::endgroup::"

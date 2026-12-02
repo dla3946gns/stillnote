@@ -99,32 +99,47 @@ class NotesUiTest {
      * This retry is in test-only code, never in production UI.
      */
     private fun tapUntilKeyboardVisible(tag: String) {
+        val field = compose.onNodeWithTag(tag)
+        // Compose idleness does not imply that the Android window has focus.
+        compose.waitUntil(10_000) {
+            var focused = false
+            scenario.onActivity { focused = it.hasWindowFocus() }
+            focused
+        }
+        field.assertIsDisplayed().performTouchInput { click() }
+        compose.waitUntil(10_000) {
+            runCatching { field.assertIsFocused() }.isSuccess
+        }
+
         repeat(3) { attempt ->
-            if (isKeyboardVisible() &&
-                runCatching { compose.onNodeWithTag(tag).assertIsFocused() }.isSuccess) return
-            // Use a real touch for IME QA rather than invoking click semantics.
-            compose.onNodeWithTag(tag).assertIsDisplayed().performTouchInput { click() }
-            compose.waitUntil(6_000) {
-                runCatching { compose.onNodeWithTag(tag).assertIsFocused() }.isSuccess
-            }
-            compose.waitForIdle()
             try {
                 compose.waitUntil(6_000) { isKeyboardVisible() }
+                field.assertIsFocused()
                 return
             } catch (error: ComposeTimeoutException) {
-                if (attempt == 2) throw error
+                // Retry against the actual focused editor view, not the decor view.
+                // A repeated touch alone does not restart an already focused session.
                 scenario.onActivity { activity ->
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                        activity.window.decorView.windowInsetsController
-                            ?.show(WindowInsets.Type.ime())
-                    } else {
-                        val input = activity.getSystemService(Context.INPUT_METHOD_SERVICE)
-                            as InputMethodManager
-                        activity.currentFocus?.let {
-                            input.showSoftInput(it, InputMethodManager.SHOW_IMPLICIT)
+                    val view = activity.currentFocus
+                    val input = activity.getSystemService(Context.INPUT_METHOD_SERVICE)
+                        as InputMethodManager
+                    android.util.Log.w("AJNotesImeQA",
+                        "tag=$tag attempt=${attempt + 1} windowFocused=${activity.hasWindowFocus()} " +
+                            "viewFocused=${view?.isFocused} active=${view?.let { input.isActive(it) }} " +
+                            "acceptingText=${input.isAcceptingText}")
+                    if (attempt < 2 && view != null && view.hasWindowFocus() && view.isFocused) {
+                        // The field is focused and no user input has been entered yet.
+                        // Reconnect a stale platform session before the final show request.
+                        if (!input.isActive(view)) input.restartInput(view)
+                        view.post {
+                            if (view.hasWindowFocus() && view.isFocused) {
+                                input.showSoftInput(view, InputMethodManager.SHOW_IMPLICIT)
+                                view.windowInsetsController?.show(WindowInsets.Type.ime())
+                            }
                         }
                     }
                 }
+                if (attempt == 2) throw error
             }
         }
     }
@@ -246,9 +261,18 @@ class NotesUiTest {
         }
         compose.waitForIdle()
         compose.onNodeWithContentDescription("새 메모").performClick()
-        compose.onNodeWithTag("note-title").performTextInput(title)
-        val previousConnection = compose.runOnIdle { connection }
-        body.performScrollTo().performTouchInput { click() }
+        val titleField = compose.onNodeWithTag("note-title")
+        titleField.performClick()
+        compose.waitUntil(10_000) {
+            runCatching { titleField.assertIsFocused() }.isSuccess &&
+                compose.runOnIdle { connection != null }
+        }
+        titleField.performTextInput(title)
+        val previousConnection = compose.runOnIdle { checkNotNull(connection) }
+        // This test isolates composing InputConnection behavior, not pointer hit
+        // testing (the real-touch keyboard regression covers that separately).
+        // Use the editor's semantics click to start its distinct input session.
+        body.performScrollTo().performClick()
         compose.waitUntil(10_000) {
             runCatching { body.assertIsFocused() }.isSuccess &&
                 compose.runOnIdle { connection != null && connection !== previousConnection }

@@ -1,0 +1,44 @@
+name: AJ Notes parallel release preparation
+# Manual only. Existing protected environments and submission workflows remain authoritative.
+on:
+  workflow_dispatch:
+    inputs:
+      android:
+        description: Build signed Android AAB
+        type: boolean
+        default: true
+      ios:
+        description: Build and upload iOS archive
+        type: boolean
+        default: true
+      ios_version:
+        description: iOS marketing version (must be eligible in App Store Connect)
+        type: string
+        required: true
+      ios_submit_review:
+        description: Submit exact uploaded iOS build to review after approval
+        type: boolean
+        default: false
+      export_compliance:
+        description: Existing explicit export compliance policy
+        type: choice
+        options: [preserve, confirm-no-non-exempt]
+        default: preserve
+
+permissions:
+  contents: read
+
+jobs:
+  android:
+    if: github.ref == 'refs/heads/main' && inputs.android
+    uses: ./.github/workflows/android-release.yml
+
+  ios:
+    if: github.ref == 'refs/heads/main' && inputs.ios
+    uses: ./.github/workflows/ios-testflight.yml
+    with:
+      upload: true
+      internal_only: false
+      submit_review: ${{ inputs.ios_submit_review }}
+      marketing_version: ${{ inputs.ios_version }}
+      export_compliance: ${{ inputs.export_compliance }}

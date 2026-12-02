@@ -109,8 +109,9 @@ def submit_release(aab: Path, version_code: int, version_name: str, notes: str):
         releases = check_existing_track(track_response.json())
     else:
         raise RuntimeError(f"Unable to check current production track: HTTP {track_response.status_code}.")
-    if any(str(version_code) in map(str, release.get("versionCodes", [])) for release in releases):
-        raise ValueError("This versionCode is already on the production track.")
+    existing_codes = [int(code) for release in releases for code in release.get("versionCodes", [])]
+    if existing_codes and version_code <= max(existing_codes):
+        raise ValueError("This versionCode must exceed the current production track versionCode.")
 
     with aab.open("rb") as stream:
         bundle = call(
