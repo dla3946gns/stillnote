@@ -56,6 +56,7 @@ jobs:
     runs-on: ubuntu-24.04
     outputs:
       version: ${{ steps.version.outputs.value }}
+      build_major: ${{ steps.eligibility.outputs.build_major }}
     timeout-minutes: 5
     environment: ios-testflight
     steps:
@@ -83,6 +84,7 @@ jobs:
           chmod 700 asc
           echo "$RUNNER_TEMP" >> "$GITHUB_PATH"
       - name: Verify eligibility without store writes
+        id: eligibility
         env:
           ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
           ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
@@ -122,6 +124,7 @@ jobs:
         shell: bash
         env:
           STORE_VERSION: ${{ needs.preflight.outputs.version || inputs.marketing_version }}
+          BUILD_MAJOR: ${{ needs.preflight.outputs.build_major }}
         run: |
           xcodebuild -version
           chmod +x mobile/gradlew
@@ -130,11 +133,9 @@ jobs:
             [[ "$STORE_VERSION" =~ ^[0-9]+(\.[0-9]+){0,2}$ ]]
             settings+=("MARKETING_VERSION=$STORE_VERSION")
           fi
-          build_number="$GITHUB_RUN_NUMBER.$GITHUB_RUN_ATTEMPT"
-          if [[ "$GITHUB_WORKFLOW" == 'AJ Notes parallel release preparation' ]]; then
-            # Separate numbering namespace from direct TestFlight dispatches.
-            build_number="$GITHUB_RUN_NUMBER.99.$GITHUB_RUN_ATTEMPT"
-          fi
+          build_major="${BUILD_MAJOR:-$GITHUB_RUN_NUMBER}"
+          [[ "$build_major" =~ ^[1-9][0-9]*$ ]]
+          build_number="$build_major.$GITHUB_RUN_ATTEMPT"
           xcodebuild archive \
             -project mobile/iosApp/Stillnote.xcodeproj \
             -scheme Stillnote \
