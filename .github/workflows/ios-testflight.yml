@@ -50,8 +50,49 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  preflight:
+    name: Read-only App Store version preflight
+    if: github.ref == 'refs/heads/main' && (inputs.upload || inputs.submit_review)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    environment: ios-testflight
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: Resolve version before archive
+        id: version
+        env:
+          REQUESTED_VERSION: ${{ inputs.marketing_version }}
+        run: |
+          set -euo pipefail
+          version="$REQUESTED_VERSION"
+          if [[ -z "$version" ]]; then
+            version=$(sed -nE 's/^[[:space:]]*MARKETING_VERSION = ([0-9.]+);/\1/p' mobile/iosApp/Stillnote.xcodeproj/project.pbxproj | sort -u)
+          fi
+          [[ "$version" =~ ^[0-9]+(\.[0-9]+){0,2}$ ]] || { echo "::error::Invalid or ambiguous iOS marketing version"; exit 1; }
+          echo "value=$version" >> "$GITHUB_OUTPUT"
+      - name: Install verified App Store Connect CLI
+        working-directory: ${{ runner.temp }}
+        run: |
+          curl --fail --silent --show-error --location --retry 3 --output asc \
+            https://github.com/rorkai/App-Store-Connect-CLI/releases/download/7.4.0/asc_7.4.0_linux_amd64
+          echo '509b586ff23a97370d271389656f99ea65019c0d84697916b58eef3db4073ca3  asc' | sha256sum --check
+          chmod 700 asc
+          echo "$RUNNER_TEMP" >> "$GITHUB_PATH"
+      - name: Verify eligibility without store writes
+        env:
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+          ASC_PRIVATE_KEY: ${{ secrets.ASC_PRIVATE_KEY }}
+          ASC_READ_ONLY: '1'
+          STORE_MODE: preflight-upload
+          STORE_VERSION: ${{ steps.version.outputs.value }}
+        run: bash mobile/scripts/app_store_ci.sh
+
   testflight:
-    if: github.ref == 'refs/heads/main'
+    needs: preflight
+    if: always() && !cancelled() && github.ref == 'refs/heads/main' && (needs.preflight.result == 'success' || (!inputs.upload && !inputs.submit_review && needs.preflight.result == 'skipped'))
     environment: ios-testflight
     runs-on: xcode-27
     timeout-minutes: 45
