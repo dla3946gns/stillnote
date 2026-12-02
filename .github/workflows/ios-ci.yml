@@ -16,6 +16,16 @@ on:
       - '.github/scripts/check-ios-simulator.sh'
       - '.github/scripts/build-ios-device-ipa.sh'
       - '.github/scripts/capture-ios-ui.sh'
+  # Seed the SDK-only cache from trusted main after relevant build settings change.
+  push:
+    branches: [main]
+    paths:
+      - 'mobile/iosApp/**/project.pbxproj'
+      - 'mobile/iosApp/**/*.xcconfig'
+      - 'mobile/gradle/libs.versions.toml'
+      - 'mobile/shared/build.gradle.kts'
+      - '.github/scripts/check-ios-simulator.sh'
+      - '.github/workflows/ios-ci.yml'
   workflow_dispatch:
 
 permissions:
@@ -39,6 +49,30 @@ jobs:
           distribution: temurin
           java-version: '17'
       - uses: ./.github/actions/mobile-cache
+      - name: Identify exact Xcode SDK module cache context
+        id: sdk-key
+        shell: bash
+        run: |
+          set -euo pipefail
+          fingerprint=$(
+            {
+              xcodebuild -version
+              xcode-select -p
+              xcrun --sdk iphonesimulator --show-sdk-path
+              xcrun --sdk iphonesimulator --show-sdk-build-version
+              sw_vers -buildVersion
+              uname -m
+              printf '%s\n' "$GITHUB_WORKSPACE" "$RUNNER_TEMP"
+            } | shasum -a 256 | awk '{print $1}'
+          )
+          echo "fingerprint=$fingerprint" >> "$GITHUB_OUTPUT"
+      - name: Restore Xcode SDK precompiled modules only
+        id: sdk-cache
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        continue-on-error: true
+        with:
+          path: ${{ runner.temp }}/stillnote-ios-derived/SDKExplicitPrecompiledModules
+          key: xcode-sdk-modules-v1-${{ steps.sdk-key.outputs.fingerprint }}-${{ hashFiles('mobile/iosApp/**/project.pbxproj', 'mobile/iosApp/**/*.xcconfig', 'mobile/gradle/libs.versions.toml', 'mobile/shared/build.gradle.kts', '.github/scripts/check-ios-simulator.sh', '.github/workflows/ios-ci.yml') }}
       - name: Check simulator scripts syntax
         run: bash -n .github/scripts/check-ios-simulator.sh && bash -n .github/scripts/capture-ios-ui.sh
       - name: Build Kotlin framework, SwiftUI app and UI test bundle once (simulator only)
@@ -55,6 +89,35 @@ jobs:
           if [[ -s "$id_file" ]]; then
             xcrun simctl shutdown "$(cat "$id_file")" >/dev/null 2>&1 || true
           fi
+      - name: Record SDK module cache evidence
+        if: always()
+        id: sdk-evidence
+        shell: bash
+        env:
+          SDK_CACHE_HIT: ${{ steps.sdk-cache.outputs.cache-hit }}
+        run: |
+          modules="$RUNNER_TEMP/stillnote-ios-derived/SDKExplicitPrecompiledModules"
+          {
+            echo '### Xcode SDK module cache'
+            if [[ "$SDK_CACHE_HIT" == true ]]; then
+              echo '- Exact restore: hit'
+            else
+              echo '- Exact restore: miss or unavailable'
+            fi
+            if [[ -d "$modules" ]] && [[ -n "$(find "$modules" -type f -print -quit)" ]]; then
+              echo 'present=true' >> "$GITHUB_OUTPUT"
+              du -sh "$modules"
+            else
+              echo 'present=false' >> "$GITHUB_OUTPUT"
+            fi
+          } | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Save SDK modules only from successful trusted main CI
+        if: ${{ success() && github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && steps.sdk-cache.outputs.cache-hit != 'true' && steps.sdk-evidence.outputs.present == 'true' }}
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        continue-on-error: true
+        with:
+          path: ${{ runner.temp }}/stillnote-ios-derived/SDKExplicitPrecompiledModules
+          key: xcode-sdk-modules-v1-${{ steps.sdk-key.outputs.fingerprint }}-${{ hashFiles('mobile/iosApp/**/project.pbxproj', 'mobile/iosApp/**/*.xcconfig', 'mobile/gradle/libs.versions.toml', 'mobile/shared/build.gradle.kts', '.github/scripts/check-ios-simulator.sh', '.github/workflows/ios-ci.yml') }}
       - name: Upload simulator app, build logs and UI screenshots
         if: always()
         uses: actions/upload-artifact@v4
@@ -68,6 +131,8 @@ jobs:
         run: bash "$MOBILE_CACHE_SUMMARY"
 
   ios-device:
+    # The new automatic main push is for SDK warming only; retain PR/manual IPA checks.
+    if: github.event_name != 'push'
     name: Unsigned iPhone IPA for local signing
     runs-on: xcode-27
     timeout-minutes: 45
