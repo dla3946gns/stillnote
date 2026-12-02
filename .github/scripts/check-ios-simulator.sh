@@ -37,7 +37,6 @@ raise SystemExit("No available iPhone simulator running iOS 17 or later")
 PY
 )"
     printf '%s\n' "$SIMULATOR_ID" > "$ARTIFACTS/simulator-id.txt"
-
 }
 
 case "${1:-}" in
@@ -56,7 +55,9 @@ case "${1:-}" in
     chmod +x mobile/gradlew
     if [[ "$1" == build-for-testing ]]; then
       # Boot while compiling; do not start a second simulator or a second app build.
+      rm -f "$ARTIFACTS/ui-test-build-ready"
       select_simulator
+      started=$SECONDS
       xcrun simctl bootstatus "$SIMULATOR_ID" -b > "$ARTIFACTS/simulator-boot.log" 2>&1 &
       boot_pid=$!
       trap 'kill "$boot_pid" >/dev/null 2>&1 || true' EXIT
@@ -78,10 +79,12 @@ case "${1:-}" in
       fi
       trap - EXIT
       cat "$ARTIFACTS/simulator-boot.log"
+      test -x "$APP/Stillnote"
       # Only mark this exact build ready after both compilation and boot succeed.
+      echo "- Combined simulator build and boot: $((SECONDS - started)) seconds" >> "$GITHUB_STEP_SUMMARY"
       printf '%s\n' "$SIMULATOR_ID" > "$ARTIFACTS/ui-test-build-ready"
     else
-    xcodebuild build \
+      xcodebuild build \
       -project mobile/iosApp/Stillnote.xcodeproj \
       -scheme Stillnote \
       -configuration Debug \
@@ -99,10 +102,11 @@ case "${1:-}" in
     ditto -c -k --sequesterRsrc --keepParent "$APP" "$ARTIFACTS/Stillnote-iOS-Simulator.zip"
     ;;
   launch)
+    started=$SECONDS
     test -x "$APP/Stillnote"
     if [[ "${2:-}" == --keep-booted ]]; then
       SIMULATOR_ID="$(cat "$ARTIFACTS/simulator-id.txt")"
-      xcrun simctl bootstatus "$SIMULATOR_ID" -b
+      [[ "$(cat "$ARTIFACTS/ui-test-build-ready")" == "$SIMULATOR_ID" ]]
     else
       select_simulator
       trap 'xcrun simctl shutdown "$SIMULATOR_ID" >/dev/null 2>&1 || true' EXIT
@@ -180,6 +184,7 @@ assert Path(sys.argv[1]).read_bytes() == b"\xff\xfeinvalid-utf8", "Unreadable no
 PY
     {
       echo '### iOS simulator check'
+      echo "- Launch and storage validation: $((SECONDS - started)) seconds"
       echo '- KMP framework and SwiftUI app compiled for arm64 iOS Simulator.'
       echo '- Installed and launched com.stillnotes.app; startup passed with empty storage, a synthetic saved note, and unreadable UTF-8.'
       echo '- Existing and unreadable storage bytes remained unchanged after launch.'
