@@ -22,7 +22,8 @@ asc api GET /v1/apps/6835123279 >/dev/null
 echo "App Store Connect authentication verified"
 if [[ "$STORE_MODE" == preflight-upload ]]; then
   export ASC_READ_ONLY=1
-  exec python3 mobile/scripts/release_preflight.py "$STORE_VERSION"
+  python3 mobile/scripts/release_preflight.py "$STORE_VERSION"
+  exit 0
 fi
 python3 mobile/scripts/app_store.py "$STORE_MODE" --version "$STORE_VERSION" \
   --locale "${STORE_LOCALE:-ko}" --group "${STORE_GROUP:-}" --build-number "${STORE_BUILD:-}"
