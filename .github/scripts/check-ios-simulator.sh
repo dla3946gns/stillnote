@@ -12,38 +12,7 @@ BUNDLE_ID="com.stillnotes.app"
 mkdir -p "$ARTIFACTS"
 cd "$ROOT"
 
-case "${1:-}" in
-  build)
-    {
-      sw_vers
-      uname -m
-      xcodebuild -version
-      xcodebuild -showsdks
-      java -version 2>&1
-    } | tee "$ARTIFACTS/environment.txt"
-    if [[ "$(uname -m)" != arm64 ]]; then
-      echo 'Stillnote currently defines the iosSimulatorArm64 target; an Apple silicon runner is required.' >&2
-      exit 1
-    fi
-    chmod +x mobile/gradlew
-    xcodebuild build \
-      -project mobile/iosApp/Stillnote.xcodeproj \
-      -scheme Stillnote \
-      -configuration Debug \
-      -sdk iphonesimulator \
-      -destination 'generic/platform=iOS Simulator' \
-      -derivedDataPath "$DERIVED_DATA" \
-      -resultBundlePath "$ARTIFACTS/build.xcresult" \
-      ARCHS=arm64 ONLY_ACTIVE_ARCH=YES \
-      CODE_SIGN_IDENTITY='' CODE_SIGNING_REQUIRED=NO CODE_SIGNING_ALLOWED=NO \
-      2>&1 | tee "$ARTIFACTS/build.log"
-    test -x "$APP/Stillnote"
-    file "$APP/Stillnote" | tee "$ARTIFACTS/app-binary.txt"
-    lipo -archs "$APP/Stillnote" | grep -qw arm64
-    ditto -c -k --sequesterRsrc --keepParent "$APP" "$ARTIFACTS/Stillnote-iOS-Simulator.zip"
-    ;;
-  launch)
-    test -x "$APP/Stillnote"
+select_simulator() {
     xcrun simctl list devices available --json > "$ARTIFACTS/simulators.json"
     SIMULATOR_ID="$(python3 - "$ARTIFACTS/simulators.json" <<'PY'
 import json
@@ -68,10 +37,78 @@ raise SystemExit("No available iPhone simulator running iOS 17 or later")
 PY
 )"
     printf '%s\n' "$SIMULATOR_ID" > "$ARTIFACTS/simulator-id.txt"
-    # The hosted runner is fresh. Shut down the selected simulator on exit.
-    trap 'xcrun simctl shutdown "$SIMULATOR_ID" >/dev/null 2>&1 || true' EXIT
-    xcrun simctl boot "$SIMULATOR_ID"
-    xcrun simctl bootstatus "$SIMULATOR_ID" -b
+
+}
+
+case "${1:-}" in
+  build|build-for-testing)
+    {
+      sw_vers
+      uname -m
+      xcodebuild -version
+      xcodebuild -showsdks
+      java -version 2>&1
+    } | tee "$ARTIFACTS/environment.txt"
+    if [[ "$(uname -m)" != arm64 ]]; then
+      echo 'Stillnote currently defines the iosSimulatorArm64 target; an Apple silicon runner is required.' >&2
+      exit 1
+    fi
+    chmod +x mobile/gradlew
+    if [[ "$1" == build-for-testing ]]; then
+      # Boot while compiling; do not start a second simulator or a second app build.
+      select_simulator
+      xcrun simctl bootstatus "$SIMULATOR_ID" -b > "$ARTIFACTS/simulator-boot.log" 2>&1 &
+      boot_pid=$!
+      trap 'kill "$boot_pid" >/dev/null 2>&1 || true' EXIT
+      xcodebuild build-for-testing \
+        -project mobile/iosApp/Stillnote.xcodeproj \
+        -scheme StillnoteUITests \
+        -configuration Debug \
+        -destination "platform=iOS Simulator,id=$SIMULATOR_ID" \
+        -derivedDataPath "$DERIVED_DATA" \
+        -resultBundlePath "$ARTIFACTS/build.xcresult" \
+        -parallel-testing-enabled NO \
+        ARCHS=arm64 ONLY_ACTIVE_ARCH=YES CODE_SIGN_IDENTITY=- CODE_SIGNING_REQUIRED=NO \
+        2>&1 | tee "$ARTIFACTS/ui-test-build.log"
+      # Maintain the existing build-log artifact for consumers.
+      ln "$ARTIFACTS/ui-test-build.log" "$ARTIFACTS/build.log"
+      if ! wait "$boot_pid"; then
+        cat "$ARTIFACTS/simulator-boot.log"
+        exit 1
+      fi
+      trap - EXIT
+      cat "$ARTIFACTS/simulator-boot.log"
+      # Only mark this exact build ready after both compilation and boot succeed.
+      printf '%s\n' "$SIMULATOR_ID" > "$ARTIFACTS/ui-test-build-ready"
+    else
+    xcodebuild build \
+      -project mobile/iosApp/Stillnote.xcodeproj \
+      -scheme Stillnote \
+      -configuration Debug \
+      -sdk iphonesimulator \
+      -destination 'generic/platform=iOS Simulator' \
+      -derivedDataPath "$DERIVED_DATA" \
+      -resultBundlePath "$ARTIFACTS/build.xcresult" \
+      ARCHS=arm64 ONLY_ACTIVE_ARCH=YES \
+      CODE_SIGN_IDENTITY='' CODE_SIGNING_REQUIRED=NO CODE_SIGNING_ALLOWED=NO \
+      2>&1 | tee "$ARTIFACTS/build.log"
+    fi
+    test -x "$APP/Stillnote"
+    file "$APP/Stillnote" | tee "$ARTIFACTS/app-binary.txt"
+    lipo -archs "$APP/Stillnote" | grep -qw arm64
+    ditto -c -k --sequesterRsrc --keepParent "$APP" "$ARTIFACTS/Stillnote-iOS-Simulator.zip"
+    ;;
+  launch)
+    test -x "$APP/Stillnote"
+    if [[ "${2:-}" == --keep-booted ]]; then
+      SIMULATOR_ID="$(cat "$ARTIFACTS/simulator-id.txt")"
+      xcrun simctl bootstatus "$SIMULATOR_ID" -b
+    else
+      select_simulator
+      trap 'xcrun simctl shutdown "$SIMULATOR_ID" >/dev/null 2>&1 || true' EXIT
+      xcrun simctl boot "$SIMULATOR_ID"
+      xcrun simctl bootstatus "$SIMULATOR_ID" -b
+    fi
     xcrun simctl install "$SIMULATOR_ID" "$APP"
     launch_and_capture() {
       local scenario="$1"
@@ -151,7 +188,7 @@ PY
     } >> "$GITHUB_STEP_SUMMARY"
     ;;
   *)
-    echo 'Usage: check-ios-simulator.sh build|launch' >&2
+    echo 'Usage: check-ios-simulator.sh build|build-for-testing|launch [--keep-booted]' >&2
     exit 2
     ;;
 esac
