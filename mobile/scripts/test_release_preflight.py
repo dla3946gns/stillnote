@@ -1,6 +1,6 @@
 import unittest
 
-from release_preflight import verify_ios_version, version_tuple
+from release_preflight import next_build_major, verify_ios_version, version_tuple
 
 
 def response(version, state, **extra):
@@ -24,6 +24,15 @@ class ReleasePreflightTests(unittest.TestCase):
     def test_missing_pages(self):
         with self.assertRaises(ValueError):
             verify_ios_version("1.0.3", response("1.0.2", "READY_FOR_SALE", links={"next": "page2"}))
+
+    def test_next_build_major(self):
+        self.assertEqual(next_build_major({"data": []}), 1)
+        self.assertEqual(next_build_major({"data": [
+            {"attributes": {"version": "5.1"}},
+            {"attributes": {"version": "12.2"}},
+        ]}), 13)
+        with self.assertRaises(ValueError):
+            next_build_major({"data": [], "links": {"next": "page2"}})
 
     def test_normalized_version(self):
         self.assertEqual(version_tuple("1.2"), version_tuple("1.2.0"))
