@@ -8,6 +8,8 @@ on:
       - 'mobile/app-store/**'
       - 'mobile/scripts/app_store*.py'
       - 'mobile/scripts/app_store_ci.sh'
+      - 'mobile/scripts/release_preflight.py'
+      - 'mobile/scripts/test_release_preflight.py'
       - 'mobile/scripts/test_app_store*.py'
   workflow_dispatch:
     inputs:
@@ -50,6 +52,7 @@ jobs:
           persist-credentials: false
       - run: python3 mobile/scripts/app_store.py check-files
       - run: python3 -m unittest discover -s mobile/scripts -p 'test_app_store*.py' -v
+      - run: python3 -m unittest discover -s mobile/scripts -p 'test_release_preflight.py' -v
 
   store:
     name: App Store Connect
