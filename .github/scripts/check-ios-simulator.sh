@@ -44,6 +44,8 @@ case "${1:-}" in
     {
       sw_vers
       uname -m
+      sysctl hw.ncpu hw.memsize
+      xcode-select -p
       xcodebuild -version
       xcodebuild -showsdks
       java -version 2>&1
@@ -58,10 +60,16 @@ case "${1:-}" in
       rm -f "$ARTIFACTS/ui-test-build-ready"
       select_simulator
       started=$SECONDS
-      xcrun simctl bootstatus "$SIMULATOR_ID" -b > "$ARTIFACTS/simulator-boot.log" 2>&1 &
+      (
+        boot_started=$SECONDS
+        xcrun simctl bootstatus "$SIMULATOR_ID" -b
+        printf '%s\n' "$((SECONDS - boot_started))" > "$ARTIFACTS/simulator-boot-seconds.txt"
+      ) > "$ARTIFACTS/simulator-boot.log" 2>&1 &
       boot_pid=$!
       trap 'kill "$boot_pid" >/dev/null 2>&1 || true' EXIT
+      build_started=$SECONDS
       xcodebuild build-for-testing \
+        -showBuildTimingSummary \
         -project mobile/iosApp/Stillnote.xcodeproj \
         -scheme StillnoteUITests \
         -configuration Debug \
@@ -71,6 +79,7 @@ case "${1:-}" in
         -parallel-testing-enabled NO \
         ARCHS=arm64 ONLY_ACTIVE_ARCH=YES CODE_SIGN_IDENTITY=- CODE_SIGNING_REQUIRED=NO \
         2>&1 | tee "$ARTIFACTS/ui-test-build.log"
+      build_seconds=$((SECONDS - build_started))
       # Maintain the existing build-log artifact for consumers.
       ln "$ARTIFACTS/ui-test-build.log" "$ARTIFACTS/build.log"
       if ! wait "$boot_pid"; then
@@ -81,7 +90,13 @@ case "${1:-}" in
       cat "$ARTIFACTS/simulator-boot.log"
       test -x "$APP/Stillnote"
       # Only mark this exact build ready after both compilation and boot succeed.
-      echo "- Combined simulator build and boot: $((SECONDS - started)) seconds" >> "$GITHUB_STEP_SUMMARY"
+      {
+        echo '### Simulator build phases'
+        echo "- Xcode build-for-testing: $build_seconds seconds"
+        echo "- Simulator boot: $(cat "$ARTIFACTS/simulator-boot-seconds.txt") seconds (overlaps build)"
+        echo "- Combined simulator build and boot: $((SECONDS - started)) seconds"
+        echo '- Xcode task timings: see Build Timing Summary in ui-test-build.log (parallel tasks overlap).'
+      } | tee -a "$ARTIFACTS/build-phase-timing.txt" "$GITHUB_STEP_SUMMARY"
       printf '%s\n' "$SIMULATOR_ID" > "$ARTIFACTS/ui-test-build-ready"
     else
       xcodebuild build \
