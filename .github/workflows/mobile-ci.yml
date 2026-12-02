@@ -6,6 +6,9 @@ on:
       - 'mobile/**'
       - 'docs/**'
       - '.github/workflows/mobile-ci.yml'
+      - '.github/actions/mobile-cache/**'
+      - '.github/scripts/install-android-ci-sdk.sh'
+      - '.github/workflows/mobile-cache-warm.yml'
   workflow_dispatch:
 
 concurrency:
@@ -27,26 +30,11 @@ jobs:
         with:
           distribution: temurin
           java-version: '17'
-      - uses: gradle/actions/setup-gradle@748248ddd2a24f49513d8f472f81c3a07d4d50e1 # v4.4.4
-        with:
-          cache-read-only: ${{ github.ref == 'refs/heads/main' && github.event_name != 'workflow_dispatch' }}
+      - uses: ./.github/actions/mobile-cache
       - name: Validate offline signing setup with ephemeral keys (no secrets)
         run: python3 -m unittest discover -s scripts -p 'test_setup_stillnote_signing.py' -v
       - name: Install Android SDK platform
-        shell: bash
-        run: |
-          set -euo pipefail
-          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
-          SDKMANAGER="$(find "$SDK_ROOT/cmdline-tools" -type f -name sdkmanager -print -quit)"
-          test -n "$SDKMANAGER" || { echo 'Android SDK command-line tools missing'; exit 1; }
-          missing=()
-          for package in 'platforms;android-37.0' 'platforms;android-37.1' 'build-tools;36.0.0'; do
-            [[ -f "$SDK_ROOT/${package/;/\/}/package.xml" ]] || missing+=("$package")
-          done
-          if (( ${#missing[@]} )); then
-            yes | "$SDKMANAGER" --sdk_root="$SDK_ROOT" --licenses >/dev/null || true
-            "$SDKMANAGER" --sdk_root="$SDK_ROOT" "${missing[@]}"
-          fi
+        run: bash ../.github/scripts/install-android-ci-sdk.sh
       - name: Verify offline and public privacy policy match
         run: python3 scripts/verify-privacy-policy.py
       - name: Validate Google Play listing metadata
@@ -151,6 +139,9 @@ jobs:
           path: mobile/androidApp/build/release-privacy-preflight/
           if-no-files-found: error
           retention-days: 30
+      - name: Summarize cache and timing
+        if: ${{ always() && env.MOBILE_CACHE_SUMMARY != '' }}
+        run: bash "$MOBILE_CACHE_SUMMARY"
 
   android-upgrade:
     name: Android in-place upgrade preserves saved notes
@@ -176,24 +167,9 @@ jobs:
         with:
           distribution: temurin
           java-version: '17'
-      - uses: gradle/actions/setup-gradle@748248ddd2a24f49513d8f472f81c3a07d4d50e1 # v4.4.4
-        with:
-          cache-read-only: ${{ github.ref == 'refs/heads/main' && github.event_name != 'workflow_dispatch' }}
+      - uses: ./candidate/.github/actions/mobile-cache
       - name: Install compilation SDK
-        shell: bash
-        run: |
-          set -euo pipefail
-          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
-          SDKMANAGER="$(find "$SDK_ROOT/cmdline-tools" -type f -name sdkmanager -print -quit)"
-          test -n "$SDKMANAGER"
-          missing=()
-          for package in 'platforms;android-37.0' 'platforms;android-37.1' 'build-tools;36.0.0'; do
-            [[ -f "$SDK_ROOT/${package/;/\/}/package.xml" ]] || missing+=("$package")
-          done
-          if (( ${#missing[@]} )); then
-            yes | "$SDKMANAGER" --sdk_root="$SDK_ROOT" --licenses >/dev/null || true
-            "$SDKMANAGER" --sdk_root="$SDK_ROOT" "${missing[@]}"
-          fi
+        run: bash candidate/.github/scripts/install-android-ci-sdk.sh
       - name: Build existing-main APK and its UI test APK
         working-directory: baseline/mobile
         run: bash ./gradlew :androidApp:assembleDebug :androidApp:assembleDebugAndroidTest --stacktrace
@@ -223,6 +199,9 @@ jobs:
           profile: pixel_4
           disable-animations: true
           script: bash candidate/mobile/scripts/run-upgrade-preservation-test.sh baseline/mobile/androidApp/build/outputs/apk/debug/androidApp-debug.apk baseline/mobile/androidApp/build/outputs/apk/androidTest/debug/androidApp-debug-androidTest.apk candidate/mobile/androidApp/build/outputs/apk/debug/androidApp-debug.apk ${{ steps.candidate-build.outputs.version_code }}
+      - name: Summarize cache and timing
+        if: ${{ always() && env.MOBILE_CACHE_SUMMARY != '' }}
+        run: bash "$MOBILE_CACHE_SUMMARY"
 
   emulator-ui:
     name: Android emulator UI (light and dark)
@@ -237,9 +216,7 @@ jobs:
         with:
           distribution: temurin
           java-version: '17'
-      - uses: gradle/actions/setup-gradle@748248ddd2a24f49513d8f472f81c3a07d4d50e1 # v4.4.4
-        with:
-          cache-read-only: ${{ github.ref == 'refs/heads/main' && github.event_name != 'workflow_dispatch' }}
+      - uses: ./.github/actions/mobile-cache
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
@@ -249,20 +226,7 @@ jobs:
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm
       - name: Install Android compilation SDK
-        shell: bash
-        run: |
-          set -euo pipefail
-          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
-          SDKMANAGER="$(find "$SDK_ROOT/cmdline-tools" -type f -name sdkmanager -print -quit)"
-          test -n "$SDKMANAGER"
-          missing=()
-          for package in 'platforms;android-37.0' 'platforms;android-37.1' 'build-tools;36.0.0'; do
-            [[ -f "$SDK_ROOT/${package/;/\/}/package.xml" ]] || missing+=("$package")
-          done
-          if (( ${#missing[@]} )); then
-            yes | "$SDKMANAGER" --sdk_root="$SDK_ROOT" --licenses >/dev/null || true
-            "$SDKMANAGER" --sdk_root="$SDK_ROOT" "${missing[@]}"
-          fi
+        run: bash .github/scripts/install-android-ci-sdk.sh
       - name: Resolve dependencies and build UI test APKs before emulator boot
         working-directory: mobile
         shell: bash
@@ -320,3 +284,6 @@ jobs:
             mobile/androidApp/build/qa-screenshots/
             mobile/androidApp/build/qa-failure-artifacts/
           if-no-files-found: warn
+      - name: Summarize cache and timing
+        if: ${{ always() && env.MOBILE_CACHE_SUMMARY != '' }}
+        run: bash "$MOBILE_CACHE_SUMMARY"

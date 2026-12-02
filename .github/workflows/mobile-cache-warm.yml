@@ -1,0 +1,71 @@
+name: Warm mobile build caches
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'mobile/**/build.gradle.kts'
+      - 'mobile/settings.gradle.kts'
+      - 'mobile/gradle.properties'
+      - 'mobile/gradle/**'
+      - 'mobile/gradlew'
+      - '.github/actions/mobile-cache/**'
+      - '.github/scripts/install-android-ci-sdk.sh'
+      - '.github/workflows/mobile-cache-warm.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: mobile-cache-warm-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  warm:
+    if: github.ref == 'refs/heads/main'
+    name: Warm ${{ matrix.runner }} cache
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-latest, xcode-27]
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: ./.github/actions/mobile-cache
+        id: cache
+        with:
+          warm: 'true'
+      - name: Install Android compilation SDK
+        if: runner.os == 'Linux'
+        run: bash .github/scripts/install-android-ci-sdk.sh
+      - name: Warm Android app and instrumentation build tasks
+        if: runner.os == 'Linux'
+        working-directory: mobile
+        run: ./gradlew :androidApp:assembleDebug :androidApp:assembleDebugAndroidTest --build-cache --stacktrace
+      - name: Warm simulator and device framework tasks
+        if: runner.os == 'macOS'
+        working-directory: mobile
+        run: ./gradlew :shared:linkDebugFrameworkIosSimulatorArm64 :shared:linkReleaseFrameworkIosArm64 --build-cache --stacktrace
+      - name: Save Kotlin/Native compiler and dependencies
+        if: runner.os == 'macOS' && steps.cache.outputs.native-hit != 'true'
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: ${{ steps.cache.outputs.native-paths }}
+          key: ${{ steps.cache.outputs.native-key }}
+      - name: Mark successfully warmed Gradle state
+        shell: bash
+        run: |
+          seed="${GRADLE_USER_HOME:-$HOME/.gradle}/caches/aj-notes-ci"
+          mkdir -p "$seed"
+          echo "$GITHUB_SHA" > "$seed/main-sha"
+      - name: Summarize cache and timing
+        if: ${{ always() && env.MOBILE_CACHE_SUMMARY != '' }}
+        run: bash "$MOBILE_CACHE_SUMMARY"
