@@ -44,12 +44,20 @@ jobs:
         with:
           path: ~/.konan/dependencies
           key: konan-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('mobile/gradle/libs.versions.toml', 'mobile/gradle/wrapper/gradle-wrapper.properties') }}
-      - name: Build Kotlin framework and SwiftUI app without signing
-        run: bash .github/scripts/check-ios-simulator.sh build
+      - name: Build Kotlin framework, SwiftUI app and UI test bundle once (simulator only)
+        run: bash .github/scripts/check-ios-simulator.sh build-for-testing
       - name: Install and launch on iPhone simulator
-        run: bash .github/scripts/check-ios-simulator.sh launch
+        run: bash .github/scripts/check-ios-simulator.sh launch --keep-booted
       - name: Capture real iOS UI in light and dark appearances
-        run: bash .github/scripts/capture-ios-ui.sh
+        run: bash .github/scripts/capture-ios-ui.sh --prebuilt
+      - name: Shut down simulator even on failure
+        if: always()
+        shell: bash
+        run: |
+          id_file="$RUNNER_TEMP/stillnote-ios-qa/simulator-id.txt"
+          if [[ -s "$id_file" ]]; then
+            xcrun simctl shutdown "$(cat "$id_file")" >/dev/null 2>&1 || true
+          fi
       - name: Upload simulator app, build logs and UI screenshots
         if: always()
         uses: actions/upload-artifact@v4
