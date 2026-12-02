@@ -24,7 +24,16 @@ args=(-project mobile/iosApp/Stillnote.xcodeproj -scheme StillnoteUITests
       -configuration Debug -destination "platform=iOS Simulator,id=$SIMULATOR_ID"
       -derivedDataPath "$DERIVED" -parallel-testing-enabled NO
       ARCHS=arm64 ONLY_ACTIVE_ARCH=YES CODE_SIGN_IDENTITY=- CODE_SIGNING_REQUIRED=NO)
-if [[ "${1:-}" != --prebuilt ]]; then
+if [[ "${1:-}" == --prebuilt ]]; then
+    # The fresh manifest comes from the generic arm64 simulator build in this job.
+    # Do not reload the project or scheme for each theme.
+    IFS= read -r test_run < "$ARTIFACTS/ui-test-run-path.txt"
+    [[ "$test_run" == "$DERIVED/Build/Products/"*.xctestrun && -s "$test_run" ]]
+    plutil -lint "$test_run"
+    args=(-xctestrun "$test_run"
+          -destination "platform=iOS Simulator,id=$SIMULATOR_ID"
+          -parallel-testing-enabled NO)
+else
     xcodebuild build-for-testing "${args[@]}" 2>&1 | tee "$ARTIFACTS/ui-test-build.log"
 fi
 for theme in light dark; do
