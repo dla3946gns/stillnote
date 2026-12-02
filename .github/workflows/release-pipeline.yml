@@ -32,7 +32,6 @@ jobs:
   android:
     if: github.ref == 'refs/heads/main' && inputs.android
     uses: ./.github/workflows/android-release.yml
-    secrets: inherit
 
   ios:
     if: github.ref == 'refs/heads/main' && inputs.ios
@@ -43,4 +42,3 @@ jobs:
       submit_review: ${{ inputs.ios_submit_review }}
       marketing_version: ${{ inputs.ios_version }}
       export_compliance: ${{ inputs.export_compliance }}
-    secrets: inherit
