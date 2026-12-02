@@ -11,14 +11,14 @@ fi
 SIMULATOR_ID="$(cat "$ARTIFACTS/simulator-id.txt")"
 BUNDLE_ID=com.stillnotes.app
 cd "$ROOT"
-trap 'xcrun simctl shutdown "$SIMULATOR_ID" >/dev/null 2>&1 || true' EXIT
 if [[ "${1:-}" == --prebuilt ]]; then
     [[ "$(cat "$ARTIFACTS/ui-test-build-ready")" == "$SIMULATOR_ID" ]]
     test -x "$DERIVED/Build/Products/Debug-iphonesimulator/Stillnote.app/Stillnote"
 else
+    trap 'xcrun simctl shutdown "$SIMULATOR_ID" >/dev/null 2>&1 || true' EXIT
     xcrun simctl boot "$SIMULATOR_ID"
+    xcrun simctl bootstatus "$SIMULATOR_ID" -b
 fi
-xcrun simctl bootstatus "$SIMULATOR_ID" -b
 # Dedicated UI-test scheme; the existing release scheme remains untouched.
 args=(-project mobile/iosApp/Stillnote.xcodeproj -scheme StillnoteUITests
       -configuration Debug -destination "platform=iOS Simulator,id=$SIMULATOR_ID"
@@ -28,6 +28,7 @@ if [[ "${1:-}" != --prebuilt ]]; then
     xcodebuild build-for-testing "${args[@]}" 2>&1 | tee "$ARTIFACTS/ui-test-build.log"
 fi
 for theme in light dark; do
+    started=$SECONDS
     # Only erase the app on this ephemeral hosted simulator. The original
     # storage-preservation checks already ran and their evidence is retained.
     xcrun simctl uninstall "$SIMULATOR_ID" "$BUNDLE_ID"
@@ -67,5 +68,6 @@ for test in manifest:
                 found.add(screen)
 assert found == expected, f"Missing named screenshots: {expected - found}"
 PY
+    echo "- $theme XCUITest and captures: $((SECONDS - started)) seconds" >> "$GITHUB_STEP_SUMMARY"
 done
 echo '- XCUITest captured home, search, settings and editor in both light and dark appearance.' >> "$GITHUB_STEP_SUMMARY"
