@@ -56,8 +56,13 @@ case "${1:-}" in
     fi
     chmod +x mobile/gradlew
     if [[ "$1" == build-for-testing ]]; then
-      # Boot while compiling; do not start a second simulator or a second app build.
-      rm -f "$ARTIFACTS/ui-test-build-ready"
+      # Boot concurrently, but compile for the generic simulator SDK rather than
+      # asking Xcode to resolve the concrete device while CoreSimulator is booting.
+      rm -f "$ARTIFACTS/ui-test-build-ready" "$ARTIFACTS/ui-test-run-path.txt" "$ARTIFACTS/simulator-boot-seconds.txt"
+      # Never consume a manifest left by an earlier build on this runner.
+      if [[ -d "$DERIVED_DATA/Build/Products" ]]; then
+        find "$DERIVED_DATA/Build/Products" -maxdepth 1 -type f -name "*.xctestrun" -delete
+      fi
       select_simulator
       started=$SECONDS
       (
@@ -73,11 +78,12 @@ case "${1:-}" in
         -project mobile/iosApp/Stillnote.xcodeproj \
         -scheme StillnoteUITests \
         -configuration Debug \
-        -destination "platform=iOS Simulator,id=$SIMULATOR_ID" \
+        -sdk iphonesimulator \
+        -destination "generic/platform=iOS Simulator" \
         -derivedDataPath "$DERIVED_DATA" \
         -resultBundlePath "$ARTIFACTS/build.xcresult" \
         -parallel-testing-enabled NO \
-        ARCHS=arm64 ONLY_ACTIVE_ARCH=YES CODE_SIGN_IDENTITY=- CODE_SIGNING_REQUIRED=NO \
+        ARCHS=arm64 ONLY_ACTIVE_ARCH=NO CODE_SIGN_IDENTITY=- CODE_SIGNING_REQUIRED=NO \
         2>&1 | tee "$ARTIFACTS/ui-test-build.log"
       build_seconds=$((SECONDS - build_started))
       # Maintain the existing build-log artifact for consumers.
@@ -89,6 +95,17 @@ case "${1:-}" in
       trap - EXIT
       cat "$ARTIFACTS/simulator-boot.log"
       test -x "$APP/Stillnote"
+      # Use the fresh manifest emitted by this build. Fail on ambiguity rather than
+      # selecting a stale or unrelated test product.
+      shopt -s nullglob
+      test_runs=("$DERIVED_DATA"/Build/Products/*.xctestrun)
+      shopt -u nullglob
+      if [[ "${#test_runs[@]}" != 1 || ! -s "${test_runs[0]:-}" ]]; then
+        echo "::error::Expected exactly one fresh xctestrun manifest, found ${#test_runs[@]}"
+        exit 1
+      fi
+      plutil -lint "${test_runs[0]}"
+      printf '%s\n' "${test_runs[0]}" > "$ARTIFACTS/ui-test-run-path.txt"
       # Only mark this exact build ready after both compilation and boot succeed.
       {
         echo '### Simulator build phases'
