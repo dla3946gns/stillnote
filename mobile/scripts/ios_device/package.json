@@ -1,0 +1,11 @@
+{
+  "name": "aj-notes-ios-device-tools",
+  "private": true,
+  "version": "1.0.0",
+  "engines": { "node": "^24.15.0", "npm": ">=10" },
+  "dependencies": {
+    "appium": "4.0.2",
+    "appium-xcuitest-driver": "13.8.5",
+    "appium-webdriveragent": "17.2.0"
+  }
+}
