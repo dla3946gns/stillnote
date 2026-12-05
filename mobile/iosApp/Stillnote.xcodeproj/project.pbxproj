@@ -22,6 +22,8 @@
 		100000000000000000000006 /* LimitedTitleField.swift in Sources */ = {isa = PBXBuildFile; fileRef = 200000000000000000000007 /* LimitedTitleField.swift */; };
 		100000000000000000000007 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 200000000000000000000008 /* Assets.xcassets */; };
 		100000000000000000000008 /* ScreenshotUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 200000000000000000000009; };
+		100000000000000000000011 /* IOSLocalNoteAI.swift in Sources */ = {isa = PBXBuildFile; fileRef = 200000000000000000000011 /* IOSLocalNoteAI.swift */; };
+		100000000000000000000012 /* AJNotesDebugShortcuts.swift in Sources */ = {isa = PBXBuildFile; fileRef = 200000000000000000000012 /* AJNotesDebugShortcuts.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
@@ -35,6 +37,8 @@
 		200000000000000000000008 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
 		200000000000000000000009 /* ScreenshotUITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ScreenshotUITests.swift; sourceTree = "<group>"; };
 		200000000000000000000010 /* StillnoteUITests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = StillnoteUITests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
+		200000000000000000000011 /* IOSLocalNoteAI.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = IOSLocalNoteAI.swift; sourceTree = "<group>"; };
+		200000000000000000000012 /* AJNotesDebugShortcuts.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AJNotesDebugShortcuts.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -57,6 +61,8 @@
 				200000000000000000000004 /* Theme.swift */,
 				200000000000000000000005 /* BackupDocument.swift */,
 				200000000000000000000007 /* LimitedTitleField.swift */,
+				200000000000000000000011 /* IOSLocalNoteAI.swift */,
+				200000000000000000000012 /* AJNotesDebugShortcuts.swift */,
 				200000000000000000000008 /* Assets.xcassets */,
 			);
 			path = Stillnote;
@@ -152,6 +158,8 @@
 				100000000000000000000003 /* NotesView.swift in Sources */,
 				100000000000000000000004 /* Theme.swift in Sources */,
 				100000000000000000000005 /* BackupDocument.swift in Sources */,
+				100000000000000000000011 /* IOSLocalNoteAI.swift in Sources */,
+				100000000000000000000012 /* AJNotesDebugShortcuts.swift in Sources */,
 				100000000000000000000006 /* LimitedTitleField.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
