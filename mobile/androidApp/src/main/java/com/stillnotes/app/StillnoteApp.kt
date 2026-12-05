@@ -58,6 +58,12 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.stillnote.shared.Note
 import com.stillnote.shared.NotesState
+import com.stillnote.shared.WeeklyNoteTask
+import com.stillnote.shared.WeeklyNoteTasks
+import java.time.DayOfWeek
+import java.time.LocalDate
+import java.time.ZoneId
+import java.time.temporal.TemporalAdjusters
 import java.text.DateFormat
 import java.util.Date
 import java.util.Locale
@@ -123,6 +129,7 @@ fun StillnoteApp(
     }
     var deleteId by rememberSaveable { mutableStateOf<String?>(null) }
     var showPrivacyPolicy by rememberSaveable { mutableStateOf(false) }
+    var weeklyBounds by remember { mutableStateOf<Pair<Long, Long>?>(null) }
     var pendingAction by remember { mutableStateOf<(() -> Unit)?>(null) }
     fun requestAction(action: () -> Unit) {
         syncDraft()
@@ -221,6 +228,7 @@ fun StillnoteApp(
                                     if (id != state.activeNote?.id) requestAction { store.selectNote(id) }
                                 },
                                 onCreate = { requestAction { store.createNote() } },
+                                 onWeeklyTasks = { weeklyBounds = localWeekBounds() },
                                 onExportBackup = onExportBackup,
                                 onImportBackup = { requestAction(onImportBackup) },
                                 onOpenPrivacyPolicy = { requestAction { showPrivacyPolicy = true } },
@@ -273,6 +281,23 @@ fun StillnoteApp(
                 }
             }
         }
+    }
+    weeklyBounds?.let { bounds ->
+        val tasks = remember(state.notes, state.loadFailed, bounds) {
+            store.weeklyTasks(bounds.first, bounds.second)
+        }
+        WeeklyTasksDialog(
+            tasks = tasks,
+            onDismiss = { weeklyBounds = null },
+            onCreate = { selected ->
+                weeklyBounds = null
+                requestAction {
+                    if (store.createWeeklyTaskDraft(selected, bounds.first, bounds.second) == null) {
+                        model.platformMessage = "할 일 목록이 변경되었거나 저장 상태를 확인해야 해요."
+                    }
+                }
+            }
+        )
     }
     if (showPrivacyPolicy) {
         PrivacyPolicyDialog(onDismiss = { showPrivacyPolicy = false })
@@ -444,6 +469,7 @@ private fun NotesList(
     onPinnedOnly: (Boolean) -> Unit,
     onSelect: (String) -> Unit,
     onCreate: () -> Unit,
+    onWeeklyTasks: () -> Unit,
     onExportBackup: () -> Unit,
     onImportBackup: () -> Unit,
     onOpenPrivacyPolicy: () -> Unit,
@@ -479,6 +505,12 @@ private fun NotesList(
                         FilledTonalIconToggleButton(checked = state.pinnedOnly, onCheckedChange = onPinnedOnly) {
                             Icon(painterResource(R.drawable.ic_pin_note), contentDescription = "고정 메모")
                         }
+                    }
+                }
+                if (page == NotesDestination.Home) {
+                    TextButton(onClick = onWeeklyTasks, enabled = canCreate,
+                        modifier = Modifier.padding(horizontal = 16.dp).testTag("weekly-tasks-open")) {
+                        Text("이번 주 할 일")
                     }
                 }
                 if (page == NotesDestination.Settings) {
@@ -758,6 +790,17 @@ private fun NoteEditor(
                     }
                     DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
                         fun closeAnd(action: () -> Unit) { menuOpen = false; action() }
+                        DropdownMenuItem(
+                            text = { Text("본문을 할 일로 표시") },
+                            enabled = !state.loadFailed && body.text.isNotBlank(),
+                            onClick = {
+                                menuOpen = false
+                                val marked = WeeklyNoteTasks.markBodyAsTasks(body.text.toString())
+                                if (marked != body.text.toString()) {
+                                    body.edit { replace(0, length, marked) }
+                                }
+                            }
+                        )
                         DropdownMenuItem(text = { Text("메모 복제") }, onClick = { closeAnd(onDuplicate) }, enabled = canChange)
                         DropdownMenuItem(text = { Text("내용 복사") }, onClick = { closeAnd(onCopy) })
                         DropdownMenuItem(text = { Text("공유") }, onClick = { closeAnd(onShare) })
@@ -873,3 +916,54 @@ private fun EmptyEditor(canCreate: Boolean, onCreate: () -> Unit) {
 
 private fun dateLabel(timestamp: Long): String =
     DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.SHORT, Locale.KOREA).format(Date(timestamp))
+
+private fun localWeekBounds(): Pair<Long, Long> {
+    val zone = ZoneId.systemDefault()
+    val monday = LocalDate.now(zone).with(TemporalAdjusters.previousOrSame(DayOfWeek.MONDAY))
+    return monday.atStartOfDay(zone).toInstant().toEpochMilli() to
+        monday.plusWeeks(1).atStartOfDay(zone).toInstant().toEpochMilli()
+}
+
+@Composable
+private fun WeeklyTasksDialog(
+    tasks: List<WeeklyNoteTask>,
+    onDismiss: () -> Unit,
+    onCreate: (List<WeeklyNoteTask>) -> Unit,
+) {
+    var selected by remember(tasks) { mutableStateOf(emptySet<WeeklyNoteTask>()) }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("이번 주 할 일") },
+        text = {
+            if (tasks.isEmpty()) {
+                Text("이번 주에 작성한 메모에 미완료 할 일이 없어요.")
+            } else {
+                LazyColumn(Modifier.heightIn(max = 340.dp).testTag("weekly-tasks-list")) {
+                    itemsIndexed(tasks) { _, task ->
+                        Row(
+                            Modifier.fillMaxWidth().selectable(
+                                selected = task in selected,
+                                role = Role.Checkbox,
+                                onClick = {
+                                    selected = if (task in selected) selected - task else selected + task
+                                }
+                            ).padding(vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Checkbox(checked = task in selected, onCheckedChange = null)
+                            Spacer(Modifier.width(8.dp))
+                            Text(task.text, Modifier.weight(1f))
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = { onCreate(tasks.filter { it in selected }) },
+                enabled = selected.isNotEmpty(), modifier = Modifier.testTag("weekly-tasks-create")) {
+                Text("새 메모 만들기")
+            }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("닫기") } }
+    )
+}
