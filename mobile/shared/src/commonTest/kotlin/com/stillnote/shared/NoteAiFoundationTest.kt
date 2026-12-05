@@ -94,4 +94,13 @@ class NoteAiFoundationTest {
             WeeklyNoteTasks.draftBody(listOf(tasks[2], tasks[0], tasks[2])))
         assertFailsWith<IllegalArgumentException> { WeeklyNoteTasks.collect(notes, 20, 20) }
     }
+
+    @Test fun taskMarkingPreservesCompletedItemsAndLineEndings() {
+        val original = "회의 준비\r\n\r\n  * 보고서\n- [x] 완료\n- [ ] 확인\n  \n이메일"
+        val expected = "- [ ] 회의 준비\r\n\r\n  - [ ] 보고서\n- [x] 완료\n- [ ] 확인\n  \n- [ ] 이메일"
+        val marked = WeeklyNoteTasks.markBodyAsTasks(original)
+        assertEquals(expected, marked)
+        assertEquals(marked, WeeklyNoteTasks.markBodyAsTasks(marked))
+        assertEquals(" \r\n\t", WeeklyNoteTasks.markBodyAsTasks(" \r\n\t"))
+    }
 }
