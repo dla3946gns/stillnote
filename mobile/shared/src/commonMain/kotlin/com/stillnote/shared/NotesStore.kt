@@ -136,7 +136,7 @@ class NotesStore(private val storage: NotesStorage) {
         startInclusive: Long,
         endExclusive: Long,
     ): String? {
-        if (!canWrite() || hasUnsavedChanges() || selected.isEmpty()) return null
+        if (!canWrite() || saveFailed || hasUnsavedChanges() || selected.isEmpty()) return null
         val available = weeklyTasks(startInclusive, endExclusive).toSet()
         if (selected.any { it !in available }) return null
         val now = Clock.System.now().toEpochMilliseconds()
