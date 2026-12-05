@@ -118,6 +118,29 @@ object WeeklyNoteTasks {
             }.toList()
     }
 
+    /**
+     * Explicit user action: convert each nonblank body line into a task.
+     * Preserve checked/unchecked lines and original CRLF/LF separators.
+     * No persistence or inference occurs here.
+     */
+    fun markBodyAsTasks(body: String): String {
+        val line = Regex("""(?m)^[^\r\n]+""")
+        val alreadyTask = Regex("""^[ \t]*[-*+][ \t]+\[[ xX]\](?:[ \t].*)?$""")
+        val bullet = Regex("""^([ \t]*)[-*+][ \t]+(.+)$""")
+        return line.replace(body) { match ->
+            val text = match.value
+            if (text.isBlank() || alreadyTask.matches(text)) text
+            else {
+                val existing = bullet.matchEntire(text)
+                if (existing != null) existing.groupValues[1] + "- [ ] " + existing.groupValues[2]
+                else {
+                    val indentation = text.takeWhile { it == ' ' || it == '\t' }
+                    indentation + "- [ ] " + text.drop(indentation.length)
+                }
+            }
+        }
+    }
+
     /** Draft text for explicitly selected tasks; caller remains responsible for saving. */
     fun draftBody(tasks: List<WeeklyNoteTask>): String =
         tasks.distinctBy { it.noteId to it.lineIndex }.joinToString("\n") { "- [ ] ${it.text}" }
