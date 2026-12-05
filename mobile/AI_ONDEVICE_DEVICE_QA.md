@@ -60,12 +60,12 @@ Editor-level checks (apply after review, undo, edit during inference) need the A
 
 Both adapters (Android `AndroidLocalNoteAi`, iOS `IOSLocalNoteAI`) and the editor session run the same shared `NoteAiResponseValidator`. It rejects, without touching the note:
 
-- Proofreading that changes numbers (sign, decimals, leading zeros), URLs (including Hangul paths), emoji, task checkboxes or format placeholders (`%s`, `{name}`, `${x}`)
-- Proofreading that drops negation (안/않/못/없/아니) or changes a name before an honorific or a capitalised Latin name
-- Summaries with dates or times not in the source (no recombination), numbers not in the source, unknown people, 미확정→확정, or a negated verb restated without negation
+- Proofreading that changes numbers (sign including attached `-5`/`+5`, decimals, leading zeros), URLs (full path, Hangul included; only attaching the following particle is allowed), emoji grapheme clusters (flags, ZWJ, skin tones, keycaps), task checkboxes or format placeholders (`%s`, `{name}`, `${x}`)
+- Proofreading that drops negation (안/않/못/없/아니), moves it to another word, or changes a name before an honorific or a capitalised Latin name
+- Summaries with dates, years or times not in the source (no recombination; 오전 12시 = 00:00), numbers not in the source (sign and decimals kept), unknown or swapped people (with an honorific, capitalised, or three-syllable surname + name), 미확정→확정, or negation dropped or moved to another item
 - Answers or explanations instead of corrections (length and arrow checks)
 
-These are rule-based heuristics, not semantic verification. Paraphrased distortions, wrong causality, swapped roles, omitted facts and names without honorifics can still pass. Some valid edits are rejected on purpose (for example clause reordering that moves numbers, or correcting a misspelled word right before `님`). Therefore:
+These are rule-based heuristics, not semantic verification. Paraphrased distortions, wrong causality, swapped roles, omitted facts, two-syllable given names without an honorific ("민수가") and negation expressed without the usual markers can still pass. Some valid edits are rejected on purpose (for example clause reordering that moves numbers, or correcting a misspelled word right before `님`). Therefore:
 
 - Every result stays a proposal. The original is shown next to it, and the user must explicitly confirm before it is applied.
 - Nothing is saved until the normal Save action. Undo restores the exact original before saving.
