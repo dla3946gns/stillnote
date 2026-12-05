@@ -136,11 +136,15 @@ final class ScreenshotUITests: XCTestCase {
             weekly.tap()
             require(weeklyCreate, "Weekly create disabled", matching: "exists == true")
             XCTAssertFalse(weeklyCreate.isEnabled)
-            let selected = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", chosen)).firstMatch
-            let unselected = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", other)).firstMatch
+            // The underlying home note row includes its entire body preview in
+            // its accessibility label. Match task-row labels exactly so that a
+            // completed line in the source note cannot satisfy the sheet query.
+            let selected = app.buttons.matching(NSPredicate(format: "label == %@", chosen)).firstMatch
+            let unselected = app.buttons.matching(NSPredicate(format: "label == %@", other)).firstMatch
             require(selected, "Selectable weekly task")
             require(unselected, "Unselected weekly task")
-            XCTAssertFalse(app.buttons.matching(NSPredicate(format: "label CONTAINS %@", completed)).firstMatch.exists)
+            let completedTask = app.buttons.matching(NSPredicate(format: "label == %@", completed)).firstMatch
+            XCTAssertFalse(completedTask.exists, "Completed task must not appear as a selectable row")
             selected.tap()
             require(weeklyCreate, "Create selected weekly task")
             weeklyCreate.tap()
