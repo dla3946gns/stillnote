@@ -42,8 +42,13 @@ class NoteAiEditSession {
         get() = undo != null
 
     fun invalidate() {
-        pending = null
+        cancelPending()
         undo = null
+    }
+
+    /** Drop an outstanding request or unapplied proposal but keep the undo of an earlier applied proofread. */
+    fun cancelPending() {
+        pending = null
         lastRejection = null
     }
 
@@ -101,9 +106,25 @@ class NoteAiEditSession {
         return applied.before.takeIf { applied.after == current }
     }
 
-    private fun isBoundary(text: String, offset: Int): Boolean =
-        offset == 0 || offset == text.length ||
-            !(text[offset - 1] in '\uD800'..'\uDBFF' && text[offset] in '\uDC00'..'\uDFFF')
+    /**
+     * Refuse offsets inside a surrogate pair or an emoji sequence (ZWJ, variation selector, keycap,
+     * skin tone, regional-indicator flag) so a replacement can never split one visible character.
+     */
+    private fun isBoundary(text: String, offset: Int): Boolean {
+        if (offset == 0 || offset == text.length) return true
+        val before = text[offset - 1]
+        val after = text[offset]
+        if (before.isHighSurrogate() && after.isLowSurrogate()) return false
+        if (before == '\u200D' || after == '\u200D' || after == '\uFE0F' || after == '\uFE0E' || after == '\u20E3') {
+            return false
+        }
+        val next = if (offset + 1 < text.length) text.substring(offset, offset + 2) else ""
+        val previous = if (offset >= 2) text.substring(offset - 2, offset) else ""
+        if (next.length == 2 && next[0] == '\uD83C' && next[1] in '\uDFFB'..'\uDFFF') return false // skin tone
+        val regional = '\uDDE6'..'\uDDFF'
+        return !(previous.length == 2 && previous[0] == '\uD83C' && previous[1] in regional &&
+            next.length == 2 && next[0] == '\uD83C' && next[1] in regional)
+    }
 
     private companion object {
         const val MAX_INPUT = 16_000

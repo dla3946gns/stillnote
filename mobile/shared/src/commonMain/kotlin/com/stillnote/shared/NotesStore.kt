@@ -103,8 +103,11 @@ class NotesStore(private val storage: NotesStorage) {
         return aiSession.receive(token, current, suggested)
     }
 
-    /** Discard outstanding proposals on editor navigation or explicit cancellation. */
-    fun cancelAiEdit() = aiSession.invalidate()
+    /**
+     * Explicit cancel of a running request or dismissal of an unapplied preview. Keeps the undo of an
+     * already applied proofread; navigation and edits still clear everything via replaceDraft.
+     */
+    fun cancelAiEdit() = aiSession.cancelPending()
 
     /** Platforms disable the run action while true to avoid duplicate local inference. */
     fun isAwaitingAiResponse(): Boolean = aiSession.isAwaitingResponse
