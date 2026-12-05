@@ -107,8 +107,9 @@ class NoteAiEditSession {
     }
 
     /**
-     * Refuse offsets inside a surrogate pair or an emoji sequence (ZWJ, variation selector, keycap,
-     * skin tone, regional-indicator flag) so a replacement can never split one visible character.
+     * Refuse offsets that would split one visible character: surrogate pairs, emoji sequences (ZWJ,
+     * variation selectors, keycaps, skin tones, tag sequences, regional-indicator flag pairs), combining
+     * marks and conjoining Hangul jamo (UAX #29 rules L×(L|V|LV|LVT), (LV|V)×(V|T), (LVT|T)×T).
      */
     private fun isBoundary(text: String, offset: Int): Boolean {
         if (offset == 0 || offset == text.length) return true
@@ -118,13 +119,33 @@ class NoteAiEditSession {
         if (before == '\u200D' || after == '\u200D' || after == '\uFE0F' || after == '\uFE0E' || after == '\u20E3') {
             return false
         }
+        if (after.category == CharCategory.NON_SPACING_MARK || after.category == CharCategory.ENCLOSING_MARK ||
+            after.category == CharCategory.COMBINING_SPACING_MARK
+        ) return false
+        if (isJamoL(before) && (isJamoL(after) || isJamoV(after) || after in '\uAC00'..'\uD7A3')) return false
+        if (isJamoV(after) || isJamoT(after)) return false
         val next = if (offset + 1 < text.length) text.substring(offset, offset + 2) else ""
-        val previous = if (offset >= 2) text.substring(offset - 2, offset) else ""
         if (next.length == 2 && next[0] == '\uD83C' && next[1] in '\uDFFB'..'\uDFFF') return false // skin tone
-        val regional = '\uDDE6'..'\uDDFF'
-        return !(previous.length == 2 && previous[0] == '\uD83C' && previous[1] in regional &&
-            next.length == 2 && next[0] == '\uD83C' && next[1] in regional)
+        if (next.length == 2 && next[0] == '\uDB40' && next[1] in '\uDC20'..'\uDC7F') return false // tag
+        // Inside a flag only when an odd number of regional indicators precede the offset.
+        if (isRegionalAt(text, offset)) {
+            var count = 0
+            var i = offset
+            while (i >= 2 && isRegionalAt(text, i - 2)) {
+                count++
+                i -= 2
+            }
+            if (count % 2 == 1) return false
+        }
+        return true
     }
+
+    private fun isRegionalAt(text: String, index: Int): Boolean =
+        index >= 0 && index + 1 < text.length && text[index] == '\uD83C' && text[index + 1] in '\uDDE6'..'\uDDFF'
+
+    private fun isJamoL(c: Char) = c in '\u1100'..'\u115F' || c in '\uA960'..'\uA97F'
+    private fun isJamoV(c: Char) = c in '\u1160'..'\u11A7' || c in '\uD7B0'..'\uD7C6'
+    private fun isJamoT(c: Char) = c in '\u11A8'..'\u11FF' || c in '\uD7CB'..'\uD7FB'
 
     private companion object {
         const val MAX_INPUT = 16_000

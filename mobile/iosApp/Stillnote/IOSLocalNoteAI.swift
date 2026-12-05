@@ -10,6 +10,8 @@ enum IOSLocalAIResult: Equatable {
     case unavailable
     case modelNotReady
     case invalidInput
+    /// Model answered but the shared KMP validator discarded the output (same rules as Android).
+    case rejected(NoteAiRejection)
     case failed
     case cancelled
 }
@@ -66,12 +68,19 @@ final class IOSLocalNoteAI {
                 let session = LanguageModelSession(instructions: instructions)
                 let response = try await session.respond(to: input)
                 try Task.checkCancellation()
-                let suggestion = response.content
-                guard !suggestion.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-                      suggestion.utf16.count <= 32_000 else {
-                    return .failed
+                // Same shared checks as Android and the editor session; never show unvalidated text.
+                let checked = NoteAiResponseValidator.shared.validate(
+                    operation: request.operation,
+                    input: input,
+                    raw: response.content
+                )
+                if let accepted = checked as? NoteAiValidationAccepted {
+                    return .success(token: request.token, suggestion: accepted.text)
                 }
-                return .success(token: request.token, suggestion: suggestion)
+                if let rejected = checked as? NoteAiValidationRejected {
+                    return .rejected(rejected.reason)
+                }
+                return .failed
             } catch is CancellationError {
                 return .cancelled
             } catch {

@@ -56,6 +56,21 @@ Instrumented smoke (optional, explicit opt-in): see `androidAiLab/README.md`.
 
 Editor-level checks (apply after review, undo, edit during inference) need the AI UI wired into the production editors, which requires separate UI approval. Until then they are covered only by shared unit tests (`NotesStoreAiFlowTest`, `NotesStoreAiTest`).
 
+## Validator scope and limits
+
+Both adapters (Android `AndroidLocalNoteAi`, iOS `IOSLocalNoteAI`) and the editor session run the same shared `NoteAiResponseValidator`. It rejects, without touching the note:
+
+- Proofreading that changes numbers (sign, decimals, leading zeros), URLs (including Hangul paths), emoji, task checkboxes or format placeholders (`%s`, `{name}`, `${x}`)
+- Proofreading that drops negation (안/않/못/없/아니) or changes a name before an honorific or a capitalised Latin name
+- Summaries with dates or times not in the source (no recombination), numbers not in the source, unknown people, 미확정→확정, or a negated verb restated without negation
+- Answers or explanations instead of corrections (length and arrow checks)
+
+These are rule-based heuristics, not semantic verification. Paraphrased distortions, wrong causality, swapped roles, omitted facts and names without honorifics can still pass. Some valid edits are rejected on purpose (for example clause reordering that moves numbers, or correcting a misspelled word right before `님`). Therefore:
+
+- Every result stays a proposal. The original is shown next to it, and the user must explicitly confirm before it is applied.
+- Nothing is saved until the normal Save action. Undo restores the exact original before saving.
+- Device QA must still check summaries for omissions and distortions manually (A5, I4).
+
 ## Data preservation sign-off
 
 - [ ] Original note unchanged on disk until the user taps Save after applying
