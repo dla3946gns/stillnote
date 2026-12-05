@@ -3,6 +3,8 @@ package com.stillnotes.app.ailab
 import android.content.Context
 import android.os.Looper
 import com.google.mlkit.genai.common.FeatureStatus
+import com.google.mlkit.genai.common.DownloadCallback
+import com.google.mlkit.genai.common.GenAiException
 import com.google.mlkit.genai.proofreading.ProofreaderOptions
 import com.google.mlkit.genai.proofreading.Proofreading
 import com.google.mlkit.genai.proofreading.ProofreadingRequest
@@ -74,18 +76,28 @@ class AndroidLocalNoteAi(context: Context) {
             when (operation) {
                 NoteAiOperation.PROOFREAD -> proofreader().let { client ->
                     try {
-                        val initial = mapStatus(await(client.checkFeatureStatus(), 20))
-                        if (initial == NoteAiCapability.NEEDS_MODEL) {
-                            await(client.prepareInferenceEngine(), 600)
+                        val initial = await(client.checkFeatureStatus(), 20)
+                        if (initial == FeatureStatus.DOWNLOADABLE) {
+                            await(client.downloadFeature(object : DownloadCallback {
+                                override fun onDownloadStarted(bytesToDownload: Long) {}
+                                override fun onDownloadProgress(totalBytesDownloaded: Long) {}
+                                override fun onDownloadCompleted() {}
+                                override fun onDownloadFailed(e: GenAiException) {}
+                            }), 600)
                         }
                         mapStatus(await(client.checkFeatureStatus(), 20))
                     } finally { client.close() }
                 }
                 NoteAiOperation.SUMMARIZE -> summarizer().let { client ->
                     try {
-                        val initial = mapStatus(await(client.checkFeatureStatus(), 20))
-                        if (initial == NoteAiCapability.NEEDS_MODEL) {
-                            await(client.prepareInferenceEngine(), 600)
+                        val initial = await(client.checkFeatureStatus(), 20)
+                        if (initial == FeatureStatus.DOWNLOADABLE) {
+                            await(client.downloadFeature(object : DownloadCallback {
+                                override fun onDownloadStarted(bytesToDownload: Long) {}
+                                override fun onDownloadProgress(totalBytesDownloaded: Long) {}
+                                override fun onDownloadCompleted() {}
+                                override fun onDownloadFailed(e: GenAiException) {}
+                            }), 600)
                         }
                         mapStatus(await(client.checkFeatureStatus(), 20))
                     } finally { client.close() }
