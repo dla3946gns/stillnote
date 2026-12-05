@@ -91,6 +91,36 @@ class NotesUiTest {
         return visible
     }
 
+    private fun awaitWindowFocus(tag: String) {
+        try {
+            compose.waitUntil(10_000) {
+                var focused = false
+                scenario.onActivity { focused = it.hasWindowFocus() }
+                focused
+            }
+        } catch (error: ComposeTimeoutException) {
+            scenario.onActivity { activity ->
+                val decor = activity.window.decorView
+                android.util.Log.e("AJNotesImeQA",
+                    "tag=$tag windowFocused=${activity.hasWindowFocus()} " +
+                        "decorFocused=${decor.hasWindowFocus()} " +
+                        "attached=${decor.isAttachedToWindow} " +
+                        "lifecycle=${activity.lifecycle.currentState} " +
+                        "keyboardVisible=${(decor.rootWindowInsets?.getInsets(WindowInsets.Type.ime())?.bottom ?: 0) > 0}")
+            }
+            // Record only window focus metadata on the isolated QA emulator.
+            runCatching {
+                val instrumentation = InstrumentationRegistry.getInstrumentation()
+                val descriptor = instrumentation.uiAutomation.executeShellCommand("dumpsys window windows")
+                android.os.ParcelFileDescriptor.AutoCloseInputStream(descriptor).bufferedReader().useLines { lines ->
+                    lines.filter { it.contains("mCurrentFocus=") || it.contains("mFocusedApp=") }
+                        .forEach { android.util.Log.e("AJNotesImeQA", it.trim()) }
+                }
+            }
+            throw error
+        }
+    }
+
     /**
      * Headless emulators can reject a text field's initial IME show request.
      * Re-tapping an already focused field is not a fresh request. After a
@@ -101,11 +131,7 @@ class NotesUiTest {
     private fun tapUntilKeyboardVisible(tag: String) {
         val field = compose.onNodeWithTag(tag)
         // Compose idleness does not imply that the Android window has focus.
-        compose.waitUntil(10_000) {
-            var focused = false
-            scenario.onActivity { focused = it.hasWindowFocus() }
-            focused
-        }
+        awaitWindowFocus(tag)
         field.assertIsDisplayed().performTouchInput { click() }
         compose.waitUntil(10_000) {
             runCatching { field.assertIsFocused() }.isSuccess
@@ -262,6 +288,7 @@ class NotesUiTest {
         compose.waitForIdle()
         compose.onNodeWithContentDescription("새 메모").performClick()
         val titleField = compose.onNodeWithTag("note-title")
+        awaitWindowFocus("note-title-composition")
         titleField.performClick()
         compose.waitUntil(10_000) {
             runCatching { titleField.assertIsFocused() }.isSuccess &&
@@ -596,9 +623,63 @@ class NotesUiTest {
     }
 
     @Test
+    fun weeklyTasksConvertSelectAndPreserveSourceNotes() {
+        val title = "주간 할 일 QA 원본"
+        val raw = "회의 준비\n보고서 검토\n- [x] 완료한 업무"
+        val marked = "- [ ] 회의 준비\n- [ ] 보고서 검토\n- [x] 완료한 업무"
+        val weekly = compose.onNodeWithTag("weekly-tasks-open")
+        val create = compose.onNodeWithTag("weekly-tasks-create")
+        val body = compose.onNodeWithTag("note-body")
+
+        weekly.performClick()
+        compose.onNodeWithText("이번 주에 작성한 메모에 미완료 할 일이 없어요.").assertIsDisplayed()
+        create.assertIsNotEnabled()
+        compose.onNodeWithText("닫기").performClick()
+
+        saveNew(title, raw)
+        compose.onNodeWithText(title).performClick()
+        compose.onNodeWithContentDescription("메모 메뉴").performClick()
+        compose.onNodeWithText("본문을 할 일로 표시").performClick()
+        body.assertTextContains(marked, substring = false)
+        saveDraft()
+        compose.onNodeWithTag("notes-snackbar-dismiss").performClick()
+
+        fun selectOneTask() {
+            weekly.performClick()
+            create.assertIsNotEnabled()
+            compose.onNodeWithTag("weekly-tasks-list").assertIsDisplayed()
+            compose.onNodeWithText("보고서 검토").assertIsDisplayed()
+            compose.onNodeWithText("완료한 업무").assertDoesNotExist()
+            compose.onNodeWithText("회의 준비").performClick()
+            create.performClick()
+            compose.onNodeWithTag("note-title").assertTextContains("이번 주 할 일")
+            body.assertTextContains("- [ ] 회의 준비", substring = false)
+        }
+
+        selectOneTask()
+        compose.onNodeWithText("취소").performClick()
+        compose.onNodeWithText("1개").assertIsDisplayed()
+        selectOneTask()
+        saveDraft()
+        compose.onNodeWithText("2개").assertIsDisplayed()
+
+        scenario.close()
+        scenario = ActivityScenario.launch(MainActivity::class.java)
+        compose.waitForIdle()
+        // On restart the newest saved note may already be open.
+        if (runCatching { body.assertIsDisplayed() }.isSuccess) {
+            body.assertTextContains("- [ ] 회의 준비", substring = false)
+            compose.onNodeWithContentDescription("목록").performClick()
+        }
+        compose.onNodeWithText(title).performClick()
+        body.assertTextContains(marked, substring = false)
+    }
+
+    @Test
     fun storeListingScreenshotsUseOnlySyntheticSampleNotes() {
         saveNew("오늘의 생각", "작은 생각도 포실포실 자라나요.")
-        saveNew("이번 주 할 일", "책 읽기, 산책하기, 좋아하는 음악 듣기")
+        // Keep the sample note title distinct from the new weekly tasks action.
+        saveNew("이번 주 계획", "책 읽기, 산책하기, 좋아하는 음악 듣기")
         // Screenshots must show a clean, stable real screen, not the temporary
         // "메모를 저장했어요" snackbar from the save that populated demo notes.
         compose.onNodeWithText("닫기").performClick()

@@ -109,4 +109,12 @@ final class NotesModel {
         guard let note = note(id: id) else { return }
         store.updateNote(id: id, title: note.title, body: body)
     }
+
+    func weeklyTasks(start: Int64, end: Int64) -> [WeeklyNoteTask] {
+        store.weeklyTasks(startInclusive: start, endExclusive: end)
+    }
+
+    func createWeeklyTaskDraft(_ tasks: [WeeklyNoteTask], start: Int64, end: Int64) -> Bool {
+        store.createWeeklyTaskDraft(selected: tasks, startInclusive: start, endExclusive: end) != nil
+    }
 }

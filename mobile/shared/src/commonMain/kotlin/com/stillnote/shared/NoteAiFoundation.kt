@@ -1,0 +1,147 @@
+package com.stillnote.shared
+
+/** Capabilities are reported by the platform, never inferred from the OS version alone. */
+enum class NoteAiCapability { UNAVAILABLE, NEEDS_MODEL, READY }
+enum class NoteAiOperation { PROOFREAD, SUMMARIZE, EXTRACT_TASKS }
+
+data class NoteAiRequest(
+    val token: Long,
+    val operation: NoteAiOperation,
+    val input: String,
+)
+
+data class NoteAiProposal(val token: Long, val original: String, val suggested: String)
+
+/**
+ * Main-thread editor session. No model, network, storage, or automatic save.
+ * The platform must invalidate on every user edit, navigation, or editor closure,
+ * even when the draft later returns to its previous text.
+ */
+class NoteAiEditSession {
+    private data class Pending(
+        val request: NoteAiRequest,
+        val snapshot: Note,
+        val start: Int,
+        val end: Int,
+        val proposal: NoteAiProposal? = null,
+    )
+    private data class Applied(val before: Note, val after: Note)
+    private var sequence = 0L
+    private var pending: Pending? = null
+    private var undo: Applied? = null
+
+    fun invalidate() {
+        pending = null
+        undo = null
+    }
+
+    /**
+     * UTF-16 offsets, end exclusive. Summaries and extracted tasks are preview-only;
+     * only proofreading supports replacing a selection through this session.
+     */
+    fun begin(note: Note, start: Int, end: Int, operation: NoteAiOperation): NoteAiRequest? {
+        pending = null
+        val body = note.body
+        if (start < 0 || end > body.length || start >= end) return null
+        if (!isBoundary(body, start) || !isBoundary(body, end)) return null
+        val input = body.substring(start, end)
+        if (input.isBlank() || input.length > MAX_INPUT) return null
+        val request = NoteAiRequest(++sequence, operation, input)
+        pending = Pending(request, note, start, end)
+        return request
+    }
+
+    /** Accept exactly one response for the current request and unchanged draft. */
+    fun receive(token: Long, current: Note, suggested: String): NoteAiProposal? {
+        val work = pending ?: return null
+        if (work.request.token != token || work.snapshot != current || work.proposal != null) return null
+        if (suggested.isBlank() || suggested.length > MAX_OUTPUT) {
+            pending = null
+            return null
+        }
+        val proposal = NoteAiProposal(token, work.request.input, suggested)
+        pending = work.copy(proposal = proposal)
+        return proposal
+    }
+
+    /** Call only after explicit user confirmation. Returns a new draft, not a persisted note. */
+    fun applyProofread(token: Long, current: Note): Note? {
+        val work = pending ?: return null
+        val proposal = work.proposal ?: return null
+        if (work.request.token != token || work.snapshot != current ||
+            work.request.operation != NoteAiOperation.PROOFREAD) return null
+        pending = null
+        val result = current.copy(body = current.body.replaceRange(work.start, work.end, proposal.suggested))
+        undo = Applied(current, result)
+        return result
+    }
+
+    /** Single-step undo, only if no intervening change has occurred. */
+    fun undo(current: Note): Note? {
+        val applied = undo ?: return null
+        undo = null
+        pending = null
+        return applied.before.takeIf { applied.after == current }
+    }
+
+    private fun isBoundary(text: String, offset: Int): Boolean =
+        offset == 0 || offset == text.length ||
+            !(text[offset - 1] in '\uD800'..'\uDBFF' && text[offset] in '\uDC00'..'\uDFFF')
+
+    private companion object {
+        const val MAX_INPUT = 16_000
+        const val MAX_OUTPUT = 32_000
+    }
+}
+
+data class WeeklyNoteTask(val noteId: String, val lineIndex: Int, val text: String)
+
+/**
+ * Deterministic offline extraction of explicit unchecked Markdown tasks.
+ * The caller supplies local-week boundaries as epoch milliseconds; the end is exclusive.
+ * No guessing from prose and no changes to existing Note or backup schemas.
+ */
+object WeeklyNoteTasks {
+    private val unchecked = Regex("""^\s*[-*+]\s+\[ \]\s+(.+?)\s*$""")
+
+    fun collect(notes: List<Note>, startInclusive: Long, endExclusive: Long): List<WeeklyNoteTask> {
+        require(startInclusive < endExclusive)
+        return notes.asSequence()
+            .filter { it.createdAt >= startInclusive && it.createdAt < endExclusive }
+            .sortedWith(compareBy<Note> { it.createdAt }.thenBy { it.id })
+            .flatMap { note ->
+                note.body.lineSequence().mapIndexedNotNull { index, line ->
+                    unchecked.matchEntire(line)?.groupValues?.get(1)?.trim()
+                        ?.takeIf { it.isNotBlank() }
+                        ?.let { WeeklyNoteTask(note.id, index, it) }
+                }
+            }.toList()
+    }
+
+    /**
+     * Explicit user action: convert each nonblank body line into a task.
+     * Preserve checked/unchecked lines and original CRLF/LF separators.
+     * No persistence or inference occurs here.
+     */
+    fun markBodyAsTasks(body: String): String {
+        val line = Regex("""(?m)^[^\r\n]+""")
+        val alreadyTask = Regex("""^[ \t]*[-*+][ \t]+\[[ xX]\](?:[ \t].*)?$""")
+        val bullet = Regex("""^([ \t]*)[-*+][ \t]+(.+)$""")
+        return line.replace(body) { match ->
+            val text = match.value
+            if (text.isBlank() || alreadyTask.matches(text)) text
+            else {
+                val existing = bullet.matchEntire(text)
+                if (existing != null) existing.groupValues[1] + "- [ ] " + existing.groupValues[2]
+                else {
+                    val indentation = text.takeWhile { it == ' ' || it == '\t' }
+                    indentation + "- [ ] " + text.drop(indentation.length)
+                }
+            }
+        }
+    }
+
+    /** Draft text for explicitly selected tasks; caller remains responsible for saving. */
+    fun draftBody(tasks: List<WeeklyNoteTask>): String =
+        tasks.distinctBy { it.noteId to it.lineIndex }.joinToString("\n") { "- [ ] ${it.text}" }
+}

@@ -20,6 +20,9 @@ struct NotesView: View {
     @State private var fileError: String?
     @State private var pendingAction: PendingAction?
     @State private var confirmingUnsavedChanges = false
+    @State private var weeklySelection: WeeklyTaskSnapshot?
+    @State private var weeklyDraftToCreate: WeeklyTaskDraft?
+    @State private var weeklyError = false
 
     private var searchKeyboardVisible: Bool {
         destination == .search && searchFocused && keyboardVisible
@@ -44,6 +47,7 @@ struct NotesView: View {
     private enum PendingAction {
         case select(String?)
         case create
+        case weeklyDraft(WeeklyTaskDraft)
         case togglePin(String)
         case duplicate(String)
         case delete(String)
@@ -103,6 +107,22 @@ struct NotesView: View {
         .onChange(of: model.activeID) { _, id in
             searchFocused = false
             compactColumn = id == nil ? .sidebar : .detail
+        }
+        .sheet(item: $weeklySelection, onDismiss: {
+            if let draft = weeklyDraftToCreate {
+                weeklyDraftToCreate = nil
+                request(.weeklyDraft(draft))
+            }
+        }) { snapshot in
+            WeeklyTasksSheet(snapshot: snapshot) { draft in
+                weeklyDraftToCreate = draft
+                weeklySelection = nil
+            }
+        }
+        .alert("할 일 목록을 확인해 주세요", isPresented: $weeklyError) {
+            Button("확인", role: .cancel) { }
+        } message: {
+            Text("할 일이 변경되었거나 저장 상태를 확인해야 해요.")
         }
         .fileImporter(
             isPresented: $importing,
@@ -174,6 +194,8 @@ struct NotesView: View {
         switch action {
         case .select(let id): model.select(id)
         case .create: model.create()
+        case .weeklyDraft(let draft):
+            if !model.createWeeklyTaskDraft(draft.tasks, start: draft.start, end: draft.end) { weeklyError = true }
         case .togglePin(let id): model.togglePin(id: id)
         case .duplicate(let id): model.duplicate(id: id)
         case .delete(let id): model.delete(id: id)
@@ -181,6 +203,17 @@ struct NotesView: View {
         case .beginImport: importing = true
         case .importBackup(let content): model.importBackup(content)
         }
+    }
+
+    private func openWeeklyTasks() {
+        var calendar = Calendar(identifier: .iso8601)
+        calendar.timeZone = .current
+        guard let interval = calendar.dateInterval(of: .weekOfYear, for: Date()) else { return }
+        let start = Int64(interval.start.timeIntervalSince1970 * 1000)
+        let end = Int64(interval.end.timeIntervalSince1970 * 1000)
+        weeklySelection = WeeklyTaskSnapshot(
+            start: start, end: end, tasks: model.weeklyTasks(start: start, end: end)
+        )
     }
 
     private func navigate(to page: Destination) {
@@ -198,6 +231,14 @@ struct NotesView: View {
                 settings
             } else {
                 VStack(spacing: 0) {
+                    if page == .home {
+                        Button("이번 주 할 일", systemImage: "checklist", action: openWeeklyTasks)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(.horizontal, 20)
+                            .padding(.vertical, 8)
+                            .disabled(model.state.loadFailed || model.state.saveFailed)
+                            .accessibilityIdentifier("weekly-tasks-open")
+                    }
                     if page == .search {
                         searchField
                     }
@@ -626,6 +667,10 @@ private struct NoteEditor: View {
                 }
                 .disabled(model.state.isNewNote)
                 Menu {
+                    Button("본문을 할 일로 표시", systemImage: "checklist") {
+                        editBody(WeeklyNoteTasks.shared.markBodyAsTasks(body: currentBody))
+                    }
+                    .disabled(model.state.loadFailed || currentBody.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                     Button(copied ? "복사했어요" : "복사", systemImage: "doc.on.doc") {
                         UIPasteboard.general.string = model.text(id: noteID)
                         copied = true
@@ -691,6 +736,64 @@ private extension View {
             buttonStyle(.borderedProminent)
         } else {
             buttonStyle(.bordered)
+        }
+    }
+}
+
+private struct WeeklyTaskSnapshot: Identifiable {
+    let id = UUID()
+    let start: Int64
+    let end: Int64
+    let tasks: [WeeklyNoteTask]
+}
+
+private struct WeeklyTaskDraft {
+    let start: Int64
+    let end: Int64
+    let tasks: [WeeklyNoteTask]
+}
+
+@MainActor
+private struct WeeklyTasksSheet: View {
+    @Environment(\.dismiss) private var dismiss
+    let snapshot: WeeklyTaskSnapshot
+    let create: (WeeklyTaskDraft) -> Void
+    @State private var selected: Set<Int> = []
+
+    var body: some View {
+        NavigationStack {
+            Group {
+                if snapshot.tasks.isEmpty {
+                    ContentUnavailableView("이번 주 미완료 할 일이 없어요", systemImage: "checklist")
+                } else {
+                    List(Array(snapshot.tasks.enumerated()), id: \.offset) { index, task in
+                        Button {
+                            if selected.contains(index) { selected.remove(index) }
+                            else { selected.insert(index) }
+                        } label: {
+                            Label(task.text, systemImage: selected.contains(index) ? "checkmark.square.fill" : "square")
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityAddTraits(selected.contains(index) ? .isSelected : [])
+                    }
+                    .accessibilityIdentifier("weekly-tasks-list")
+                }
+            }
+            .navigationTitle("이번 주 할 일")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("닫기") { dismiss() } }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("새 메모 만들기") {
+                        create(WeeklyTaskDraft(
+                            start: snapshot.start, end: snapshot.end,
+                            tasks: snapshot.tasks.enumerated().compactMap { selected.contains($0.offset) ? $0.element : nil }
+                        ))
+                    }
+                    .disabled(selected.isEmpty)
+                    .accessibilityIdentifier("weekly-tasks-create")
+                }
+            }
         }
     }
 }

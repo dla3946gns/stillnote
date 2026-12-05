@@ -19,6 +19,12 @@ class NotesStore(private val storage: NotesStorage) {
     private var notes = emptyList<Note>()
     private var activeId: String? = null
     private var draft: Note? = null
+    private val aiSession = NoteAiEditSession()
+
+    private fun replaceDraft(note: Note?) {
+        aiSession.invalidate()
+        draft = note
+    }
     private var query = ""
     private var pinnedOnly = false
     private var saveFailed = false
@@ -53,7 +59,7 @@ class NotesStore(private val storage: NotesStorage) {
         val now = Clock.System.now().toEpochMilliseconds()
         val note = Note(Uuid.random().toString(), "", "", now, now)
         activeId = note.id
-        draft = note
+        replaceDraft(note)
         query = ""
         pinnedOnly = false
         message = null
@@ -65,13 +71,13 @@ class NotesStore(private val storage: NotesStorage) {
         if (activeId == id) return
         val note = notes.find { it.id == id } ?: return
         activeId = id
-        draft = note
+        replaceDraft(note)
         publish()
     }
 
     fun closeNote() {
         activeId = null
-        draft = null
+        replaceDraft(null)
         publish()
     }
 
@@ -79,9 +85,69 @@ class NotesStore(private val storage: NotesStorage) {
         if (!canWrite()) return
         val note = draft?.takeIf { it.id == id } ?: return
         if (note.title == title && note.body == body) return
-        draft = note.copy(title = title, body = body)
+        replaceDraft(note.copy(title = title, body = body))
         message = null
         publish()
+    }
+
+    /** Local model adapters call these on the same main thread as the store. */
+    fun beginAiEdit(start: Int, end: Int, operation: NoteAiOperation): NoteAiRequest? {
+        if (!canWrite()) return null
+        val current = draft ?: return null
+        return aiSession.begin(current, start, end, operation)
+    }
+
+    fun receiveAiProposal(token: Long, suggested: String): NoteAiProposal? {
+        if (loadFailed) return null
+        val current = draft ?: return null
+        return aiSession.receive(token, current, suggested)
+    }
+
+    /** Discard outstanding proposals on editor navigation or explicit cancellation. */
+    fun cancelAiEdit() = aiSession.invalidate()
+
+    /** Explicit confirmation only; the normal save action persists the resulting draft. */
+    fun applyAiProofread(token: Long): Boolean {
+        if (!canWrite()) return false
+        val current = draft ?: return false
+        val revised = aiSession.applyProofread(token, current) ?: return false
+        draft = revised
+        message = null
+        publish()
+        return true
+    }
+
+    fun undoAiProofread(): Boolean {
+        if (!canWrite()) return false
+        val current = draft ?: return false
+        val original = aiSession.undo(current) ?: return false
+        draft = original
+        if (!saveFailed) message = null
+        publish()
+        return true
+    }
+
+    fun weeklyTasks(startInclusive: Long, endExclusive: Long): List<WeeklyNoteTask> =
+        if (loadFailed) emptyList() else WeeklyNoteTasks.collect(notes, startInclusive, endExclusive)
+
+    /** Never discard an existing unsaved draft or copy stale task selections. */
+    fun createWeeklyTaskDraft(
+        selected: List<WeeklyNoteTask>,
+        startInclusive: Long,
+        endExclusive: Long,
+    ): String? {
+        if (!canWrite() || saveFailed || hasUnsavedChanges() || selected.isEmpty()) return null
+        val available = weeklyTasks(startInclusive, endExclusive).toSet()
+        if (selected.any { it !in available }) return null
+        val now = Clock.System.now().toEpochMilliseconds()
+        val note = Note(Uuid.random().toString(), "이번 주 할 일", WeeklyNoteTasks.draftBody(selected), now, now)
+        activeId = note.id
+        replaceDraft(note)
+        query = ""
+        pinnedOnly = false
+        message = null
+        publish()
+        return note.id
     }
 
     fun saveNote(): Boolean {
@@ -105,14 +171,14 @@ class NotesStore(private val storage: NotesStorage) {
             return false
         }
         notes = candidate
-        draft = saved
+        replaceDraft(saved)
         message = "메모를 저장했어요."
         publish()
         return true
     }
 
     fun cancelEdit() {
-        draft = notes.find { it.id == activeId }
+        replaceDraft(notes.find { it.id == activeId })
         if (draft == null) activeId = null
         saveFailureBeforeDraft?.let { saveFailed = it }
         saveFailureBeforeDraft = null
@@ -140,7 +206,7 @@ class NotesStore(private val storage: NotesStorage) {
             return
         }
         notes = candidate
-        if (draft?.id == id) draft = draft?.copy(pinned = updated.pinned)
+        if (draft?.id == id) replaceDraft(draft?.copy(pinned = updated.pinned))
         message = if (updated.pinned) "메모를 고정했어요." else "고정을 해제했어요."
         publish()
     }
@@ -171,7 +237,7 @@ class NotesStore(private val storage: NotesStorage) {
             pinnedOnly = false
             query = ""
         }
-        draft = duplicate
+        replaceDraft(duplicate)
         message = "메모를 복제했어요."
         publish()
         return duplicate.id
@@ -190,7 +256,7 @@ class NotesStore(private val storage: NotesStorage) {
         deletedIndex = index
         notes = candidate
         if (activeId == id) {
-            draft = notes.maxByOrNull { it.updatedAt }
+            replaceDraft(notes.maxByOrNull { it.updatedAt })
             activeId = draft?.id
         }
         message = "메모를 삭제했어요."
@@ -217,7 +283,7 @@ class NotesStore(private val storage: NotesStorage) {
             return
         }
         deletedNote = null
-        draft = note
+        replaceDraft(note)
         message = "메모를 복원했어요."
         publish()
     }
@@ -267,7 +333,7 @@ class NotesStore(private val storage: NotesStorage) {
             return
         }
         if (activeId == null) {
-            draft = additions.maxByOrNull { it.updatedAt }
+            replaceDraft(additions.maxByOrNull { it.updatedAt })
             activeId = draft?.id
         }
         message = "${additions.size}개 메모를 불러왔어요." +
@@ -279,11 +345,12 @@ class NotesStore(private val storage: NotesStorage) {
         (draft?.takeIf { it.id == id } ?: notes.find { it.id == id })?.textContent.orEmpty()
 
     private fun load() {
+        aiSession.invalidate()
         try {
             val loaded = storage.read()?.let(::parseNotes).orEmpty().distinctBy { it.id }
             notes = loaded
             activeId = loaded.maxByOrNull { it.updatedAt }?.id
-            draft = loaded.find { it.id == activeId }
+            replaceDraft(loaded.find { it.id == activeId })
             saveFailed = false
             saveFailureBeforeDraft = null
             loadFailed = false
