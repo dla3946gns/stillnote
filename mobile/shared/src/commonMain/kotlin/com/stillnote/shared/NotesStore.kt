@@ -106,6 +106,14 @@ class NotesStore(private val storage: NotesStorage) {
     /** Discard outstanding proposals on editor navigation or explicit cancellation. */
     fun cancelAiEdit() = aiSession.invalidate()
 
+    /** Platforms disable the run action while true to avoid duplicate local inference. */
+    fun isAwaitingAiResponse(): Boolean = aiSession.isAwaitingResponse
+
+    fun canUndoAiProofread(): Boolean = aiSession.canUndo
+
+    /** Why the last response was discarded (null if none); the draft is never changed by a rejection. */
+    fun lastAiRejection(): NoteAiRejection? = aiSession.lastRejection
+
     /** Explicit confirmation only; the normal save action persists the resulting draft. */
     fun applyAiProofread(token: Long): Boolean {
         if (!canWrite()) return false

@@ -30,9 +30,21 @@ class NoteAiEditSession {
     private var pending: Pending? = null
     private var undo: Applied? = null
 
+    /** Reason the most recent response was discarded, for platform messaging. Cleared by begin/invalidate. */
+    var lastRejection: NoteAiRejection? = null
+        private set
+
+    /** True while a request is waiting for its single response; platforms disable duplicate runs. */
+    val isAwaitingResponse: Boolean
+        get() = pending?.let { it.proposal == null } ?: false
+
+    val canUndo: Boolean
+        get() = undo != null
+
     fun invalidate() {
         pending = null
         undo = null
+        lastRejection = null
     }
 
     /**
@@ -41,6 +53,7 @@ class NoteAiEditSession {
      */
     fun begin(note: Note, start: Int, end: Int, operation: NoteAiOperation): NoteAiRequest? {
         pending = null
+        lastRejection = null
         val body = note.body
         if (start < 0 || end > body.length || start >= end) return null
         if (!isBoundary(body, start) || !isBoundary(body, end)) return null
@@ -55,11 +68,15 @@ class NoteAiEditSession {
     fun receive(token: Long, current: Note, suggested: String): NoteAiProposal? {
         val work = pending ?: return null
         if (work.request.token != token || work.snapshot != current || work.proposal != null) return null
-        if (suggested.isBlank() || suggested.length > MAX_OUTPUT) {
-            pending = null
-            return null
+        val text = when (val result = NoteAiResponseValidator.validate(work.request.operation, work.request.input, suggested)) {
+            is NoteAiValidation.Rejected -> {
+                pending = null
+                lastRejection = result.reason
+                return null
+            }
+            is NoteAiValidation.Accepted -> result.text
         }
-        val proposal = NoteAiProposal(token, work.request.input, suggested)
+        val proposal = NoteAiProposal(token, work.request.input, text)
         pending = work.copy(proposal = proposal)
         return proposal
     }
@@ -90,7 +107,6 @@ class NoteAiEditSession {
 
     private companion object {
         const val MAX_INPUT = 16_000
-        const val MAX_OUTPUT = 32_000
     }
 }
 

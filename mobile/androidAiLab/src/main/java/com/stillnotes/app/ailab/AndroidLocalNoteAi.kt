@@ -13,7 +13,10 @@ import com.google.mlkit.genai.summarization.Summarization
 import com.google.mlkit.genai.summarization.SummarizationRequest
 import com.stillnote.shared.NoteAiCapability
 import com.stillnote.shared.NoteAiOperation
+import com.stillnote.shared.NoteAiRejection
 import com.stillnote.shared.NoteAiRequest
+import com.stillnote.shared.NoteAiResponseValidator
+import com.stillnote.shared.NoteAiValidation
 import java.util.concurrent.Future
 import java.util.concurrent.TimeUnit
 
@@ -31,6 +34,11 @@ sealed interface LocalAiResult {
  */
 class AndroidLocalNoteAi(context: Context) {
     private val appContext = context.applicationContext
+
+    /** Why the last generate() returned Failed after the model answered; null otherwise. Worker thread only. */
+    @Volatile
+    var lastRejection: NoteAiRejection? = null
+        private set
 
     private fun proofreader() = Proofreading.getClient(
         ProofreaderOptions.builder(appContext)
@@ -114,6 +122,7 @@ class AndroidLocalNoteAi(context: Context) {
 
     fun generate(request: NoteAiRequest): LocalAiResult {
         requireWorkerThread()
+        lastRejection = null
         val input = request.input
         if (request.operation == NoteAiOperation.EXTRACT_TASKS) {
             return LocalAiResult.NotReady(NoteAiCapability.UNAVAILABLE)
@@ -156,8 +165,15 @@ class AndroidLocalNoteAi(context: Context) {
         }
     }
 
+    /** Same shared checks the editor session applies; rejected output is never shown as a suggestion. */
     private fun result(request: NoteAiRequest, text: String?): LocalAiResult =
-        if (text.isNullOrBlank()) LocalAiResult.Failed else LocalAiResult.Success(request.token, text)
+        when (val checked = NoteAiResponseValidator.validate(request.operation, request.input, text.orEmpty())) {
+            is NoteAiValidation.Accepted -> LocalAiResult.Success(request.token, checked.text)
+            is NoteAiValidation.Rejected -> {
+                lastRejection = checked.reason
+                LocalAiResult.Failed
+            }
+        }
 
     private fun requireWorkerThread() {
         check(Looper.myLooper() != Looper.getMainLooper()) { "AI Lab requires a worker thread" }
