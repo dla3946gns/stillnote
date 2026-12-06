@@ -52,7 +52,7 @@ class AndroidLocalNoteAiSmokeTest {
             val runId = arguments.getString("qaRunId") ?: "none"
             val testId = arguments.getString("qaTestId") ?: "none"
             val label = if (operation == NoteAiOperation.PROOFREAD) "smoke-proofread" else "smoke-summarize"
-            Log.i("AJNotesAiQA", "real mode=ai-real run=$runId test=$testId op=$operation case=$label " +
+            Log.i("AJNotesAiQA", "real mode=ai-real run=$runId test=$testId pid=${android.os.Process.myPid()} op=$operation case=$label " +
                 "request_id=${request.token} inference=COMPLETED validation=ACCEPTED quality=UNVERIFIED " +
                 "outcome=SUCCESS ms=$elapsed pss_kib_before=$pssBefore pss_kib_after=$pssAfter offline=$offline")
         }

@@ -25,7 +25,7 @@ class AiCapabilityProbeTest {
         for (operation in listOf(NoteAiOperation.PROOFREAD, NoteAiOperation.SUMMARIZE)) {
             val start = SystemClock.elapsedRealtime()
             val status = adapter.capability(operation)
-            Log.i("AJNotesAiQA", "capability mode=probe $ids op=$operation status=$status ms=${SystemClock.elapsedRealtime() - start}")
+            Log.i("AJNotesAiQA", "capability mode=probe $ids pid=${android.os.Process.myPid()} op=$operation status=$status ms=${SystemClock.elapsedRealtime() - start}")
         }
         // Task extraction has no on-device backend; it must stay unavailable.
         assertEquals(NoteAiCapability.UNAVAILABLE, adapter.capability(NoteAiOperation.EXTRACT_TASKS))

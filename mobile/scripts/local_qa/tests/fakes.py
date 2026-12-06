@@ -99,6 +99,8 @@ class FakeAdb(Adb):
                 out = 'Success'
         elif text == 'shell pm list instrumentation':
             out = '\n'.join(f'instrumentation:{r} (target={t})' for r, t in self.runner_targets.items())
+        elif text.startswith('shell pm list packages -U '):
+            out = f'package:{text.split()[-1]} uid:10123'
         elif text.startswith('shell pm list packages '):
             package = text.split()[4].rstrip(';')
             if self.pm_broken:
@@ -188,7 +190,7 @@ def real_ai_events(line, outcome='SUCCESS', inference='COMPLETED', validation='A
     for cls, catalog_cases in ((catalog.REAL_CLASS, suites.REAL_EVIDENCE), (catalog.SMOKE_CLASS, suites.SMOKE_EVIDENCE)):
         for method, cases in catalog_cases.items():
             events[f'{cls}#{method}'] = [
-                line + f'real mode={mode} run={{run}} test={{test}} op={op} case={name} request_id={token} '
+                line + f'real mode={mode} run={{run}} test={{test}} pid=1 op={op} case={name} request_id={token} '
                 + (f'inference={inference} validation={validation} outcome={outcome} ' if cls == catalog.REAL_CLASS
                    else 'inference=COMPLETED validation=ACCEPTED outcome=SUCCESS ')
                 + f'quality=UNVERIFIED ms={ms} pss_kib_before=100 pss_kib_after=120 offline={{offline}}'

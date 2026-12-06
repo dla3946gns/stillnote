@@ -175,3 +175,63 @@ def filter_logcat(text: str, packages: tuple[str, ...], tags: tuple[str, ...]) -
             kept.append(line)
     flush()
     return '\n'.join(kept) + ('\n' if kept else '')
+
+
+_DEVICE_LINE = re.compile(r'^\S+\s+\S+\s+(\d+)\s+\d+\s+[VDIWEF]\s+'
+                          r'(AJNotesAiQA|AJNotesMemoryQA)\s*:\s*(.*)$')
+_DEVICE_AI_FIELDS = ('mode', 'run', 'test', 'pid', 'op', 'case', 'request_id', 'inference', 'validation',
+                     'quality', 'outcome', 'ms', 'pss_kib_before', 'pss_kib_after', 'status', 'offline')
+_DEVICE_MODES = {'capability': 'probe', 'real': 'ai-real', 'simulated': 'ai-simulated'}
+_DEVICE_CASES = {'capability', 'proofread-korean', 'proofread-protected', 'proofread-name',
+                 'summarize-korean', 'proofread-repeat-1', 'proofread-repeat-2',
+                 'smoke-proofread', 'smoke-summarize', 'preserve-number-url-emoji-name',
+                 'summary-facts', 'invalid-responses', 'approve-undo', 'async-duplicate-stale',
+                 'unsupported-device'}
+_DEVICE_FIXED = {
+    'op': {'PROOFREAD', 'SUMMARIZE', 'EXTRACT_TASKS'},
+    'inference': {'COMPLETED', 'NOT_RUN', 'FAILED'},
+    'quality': {'UNVERIFIED'},
+    'status': {'UNAVAILABLE', 'NEEDS_MODEL', 'READY'},
+    'offline': {'true', 'false'},
+}
+
+
+def filter_device_logcat(raw: str, run_id: str, test_id: str, mode: str) -> str:
+    """After device-side UID filtering, retain only matching structured events, never raw messages."""
+    kept = []
+    for line in raw.splitlines():
+        match = _DEVICE_LINE.fullmatch(line)
+        if not match:
+            continue
+        pid, tag, body = match.groups()
+        kind, _, fields = body.partition(' ') if tag == 'AJNotesAiQA' else ('memory', ' ', body)
+        values = {}
+        for token in fields.split():
+            key, sep, value = token.partition('=')
+            if not sep or not re.fullmatch(r'[A-Za-z0-9_-]{1,180}', value) or key in values:
+                break
+            values[key] = value
+        else:
+            if (values.get('run'), values.get('test'), values.get('mode'), values.get('pid')) != (
+                    run_id, test_id, mode, pid):
+                continue
+            if tag == 'AJNotesMemoryQA':
+                if mode != 'instrumented' or not all(values.get(k, '').isdigit() for k in ('cycles', 'pss_kib')):
+                    continue
+                kept.append(f"AJNotesMemoryQA: cycles={values['cycles']} pss_kib={values['pss_kib']}")
+                continue
+            if _DEVICE_MODES.get(kind) != mode or set(values) - set(_DEVICE_AI_FIELDS):
+                continue
+            if 'case' in values and values['case'] not in _DEVICE_CASES:
+                continue
+            if any(key in values and values[key] not in allowed for key, allowed in _DEVICE_FIXED.items()):
+                continue
+            if any(key in values and not values[key].isdigit()
+                   for key in ('request_id', 'ms', 'pss_kib_before', 'pss_kib_after')):
+                continue
+            if any(key in values and not re.fullmatch(r'[A-Z_]{1,60}', values[key])
+                   for key in ('validation', 'outcome')):
+                continue
+            kept.append('AJNotesAiQA: ' + kind + ' ' + ' '.join(
+                f'{key}={values[key]}' for key in _DEVICE_AI_FIELDS if key in values))
+    return '\n'.join(kept) + ('\n' if kept else '')

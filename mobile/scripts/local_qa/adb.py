@@ -33,7 +33,8 @@ class UnsafeArguments(ValueError):
 
 
 # Output of these commands can contain other apps' or the owner's data: never copy it into adb.log.
-_PRIVATE_OUTPUT = ('logcat', 'dumpsys', 'content', 'ime list', 'pm list packages', 'pm list instrumentation')
+_PRIVATE_OUTPUT = ('logcat', 'dumpsys', 'content', 'ime list', 'pm list packages', 'pm list instrumentation',
+                   'am instrument')
 
 
 def is_private(args: tuple[str, ...]) -> bool:
@@ -105,8 +106,8 @@ class Adb:
     def run(self, *args: str, timeout: float = 60, check: bool = True) -> proc.Completed:
         result = proc.run(self._base() + list(args), timeout=timeout, log=self.log, log_output=not is_private(args))
         if check and not result.ok:
-            raise DeviceError(f'adb {" ".join(args[:3])} failed ({result.returncode}): '
-                              f'{proc.redact(result.output.strip()[-300:])}')
+            detail = '[private output withheld]' if is_private(args) else proc.redact(result.output.strip()[-300:])
+            raise DeviceError(f'adb {proc.redact(" ".join(args[:3]))} failed ({result.returncode}): {detail}')
         return result
 
     def shell(self, command: str, timeout: float = 60, check: bool = True) -> str:
@@ -221,12 +222,27 @@ class Adb:
     def device_time(self) -> str:
         return self.shell("date '+%m-%d %H:%M:%S.000'", timeout=20, check=False).strip()
 
-    def logcat_since(self, since: str, destination: Path) -> Path:
-        # adb joins arguments into one device shell command, so the timestamp must be quoted.
+    def package_uid(self, package: str) -> str:
+        require_mutable(package)
+        result = self.run('shell', f'pm list packages -U {package}', timeout=30, check=False)
+        match = re.search(r'^package:' + re.escape(package) + r'\s+uid:(\d+)\s*$',
+                          result.output, re.MULTILINE)
+        if not result.ok or not match:
+            raise DeviceError('Cannot identify QA package UID; device Logcat not collected')
+        return match.group(1)
+
+    def logcat_since(self, since: str, destination: Path, *, package: str | None = None,
+                     run_id: str = '', test_id: str = '', mode: str = '') -> Path:
+        # On a physical phone require device-side UID filtering, not tags alone.
         args = ['logcat', '-d', '-v', 'threadtime'] + (['-T', f"'{since}'"] if since else [])
-        raw = self.run(*args, timeout=120, check=False).output
+        if package:
+            args += ['--uid=' + self.package_uid(package)]
+        result = self.run(*args, timeout=120, check=False)
+        if not result.ok:
+            raise DeviceError('Logcat command failed; no raw output saved')
         destination.parent.mkdir(parents=True, exist_ok=True)
-        filtered = parsers.filter_logcat(raw, LOG_PACKAGES, LOG_TAGS)
+        filtered = (parsers.filter_device_logcat(result.output, run_id, test_id, mode) if package else
+                    parsers.filter_logcat(result.output, LOG_PACKAGES, LOG_TAGS))
         destination.write_text(proc.redact(filtered), encoding='utf-8')
         return destination
 

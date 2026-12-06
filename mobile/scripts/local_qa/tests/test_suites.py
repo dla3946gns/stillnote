@@ -355,7 +355,7 @@ class InstrumentedRunTests(unittest.TestCase):
 def ai_events(status, outcome='SUCCESS', inference='COMPLETED', validation='ACCEPTED'):
     line = '12-06 10:00:00.000  1  2 I AJNotesAiQA: '
     return {
-        catalog.PROBE_CLASS: [line + f'capability mode=probe run={{run}} test={{test}} op={op} status={status} ms=30'
+        catalog.PROBE_CLASS: [line + f'capability mode=probe run={{run}} test={{test}} pid=1 op={op} status={status} ms=30'
                               for op in ('PROOFREAD', 'SUMMARIZE')],
         **real_ai_events(line, outcome, inference, validation),
     }

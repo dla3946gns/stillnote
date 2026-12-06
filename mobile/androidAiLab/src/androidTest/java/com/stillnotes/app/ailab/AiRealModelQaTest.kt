@@ -44,7 +44,7 @@ class AiRealModelQaTest {
             status = adapter.prepareModel(operation)
         }
         if (status != NoteAiCapability.READY) {
-            Log.i(TAG, "real mode=ai-real run=$runId test=$testId op=$operation case=capability inference=NOT_RUN " +
+            Log.i(TAG, "real mode=ai-real run=$runId test=$testId pid=${android.os.Process.myPid()} op=$operation case=capability inference=NOT_RUN " +
                 "validation=NONE quality=UNVERIFIED outcome=NOT_READY_$status offline=$offline")
         }
         assumeTrue("Model not ready: $operation / $status", status == NoteAiCapability.READY)
@@ -70,7 +70,7 @@ class AiRealModelQaTest {
             LocalAiResult.Failed -> adapter.lastRejection?.let { Triple("REJECTED_$it", "COMPLETED", "REJECTED_$it") }
                 ?: Triple("FAILED", "FAILED", "NONE")
         }
-        Log.i(TAG, "real mode=ai-real run=$runId test=$testId op=$operation case=$case request_id=${request.token} inference=$inference " +
+        Log.i(TAG, "real mode=ai-real run=$runId test=$testId pid=${android.os.Process.myPid()} op=$operation case=$case request_id=${request.token} inference=$inference " +
             "validation=$validation quality=UNVERIFIED outcome=$outcome ms=$elapsed " +
             "pss_kib_before=$pssBefore pss_kib_after=$pssAfter offline=$offline")
         return outcome

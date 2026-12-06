@@ -607,8 +607,11 @@ class NotesUiTest {
                 lines.firstOrNull { it.startsWith("VmRSS:") }
                     ?.substringAfter(':')?.trim()?.substringBefore(' ')?.toLongOrNull()
             }
+            val args = InstrumentationRegistry.getArguments()
             android.util.Log.i("AJNotesMemoryQA",
-                "theme=$theme cycles=$cycles pss_kib=${info.totalPss} rss_kib=${rss ?: -1}")
+                "theme=$theme cycles=$cycles pss_kib=${info.totalPss} rss_kib=${rss ?: -1} " +
+                "mode=instrumented run=${args.getString("qaRunId") ?: "none"} " +
+                "test=${args.getString("qaTestId") ?: "none"} pid=${android.os.Process.myPid()}")
             assertTrue("PSS must be reported", info.totalPss > 0)
         }
         // Warm up composition and IME resources; no forced GC or bitmap captures.

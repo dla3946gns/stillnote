@@ -430,10 +430,19 @@ def collect_evidence(session: Session, handle: DeviceHandle, case: TestCase, run
                      raw: str) -> None:
     safe = _SAFE_ID.sub('_', case.id)
     raw_log = session.logs / f'{safe}.instrument.txt'
-    raw_log.write_text(proc.redact(raw), encoding='utf-8')
+    if handle.is_emulator:
+        raw_log.write_text(proc.redact(raw), encoding='utf-8')
+    else:
+        parsed = parsers.parse_instrumentation(raw)
+        raw_log.write_text(f'completed={parsed.completed} code={parsed.code}\n' +
+                           '\n'.join(f'{r.class_name}#{r.method}: {r.status}' for r in parsed.results),
+                           encoding='utf-8')
     case.logs.append(str(raw_log))
     try:
-        case.logs.append(str(handle.adb.logcat_since(since, session.logs / f'{safe}.logcat.txt')))
+        privacy = {} if handle.is_emulator else {
+            'package': EVIDENCE_ACTIVITY[runner].split('/', 1)[0], 'run_id': session.run_id,
+            'test_id': case.id, 'mode': case.mode.value}
+        case.logs.append(str(handle.adb.logcat_since(since, session.logs / f'{safe}.logcat.txt', **privacy)))
     except Exception as error:
         session.recorder.artifact_error(f'{case.id}: logcat collection failed: {proc.redact(str(error))}')
     if not device_captures_allowed(session, handle):
