@@ -17,3 +17,6 @@ node_modules/
 # Keep App Store Connect private keys and exported notes out of Git.
 *.p8
 memo-backup-*.json
+
+# Local QA automation output (screenshots, logs, reports, venv, Appium)
+.qa-local/

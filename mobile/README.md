@@ -92,6 +92,10 @@ GitHub Actions는 PR의 코드가 변경될 때 이 명령을 자동 실행하�
 
 에뮬레이터 검증은 실제 물리 기기의 성능·키보드 호환성, 제조사별 동작, Android 문서 선택기를 통한 백업 입출력을 완전히 대체하지는 못합니다. 이를 보완하기 위해 Android Downloads 공급자의 `ContentResolver`를 사용하는 JSON 백업 입출력 계측 테스트 5개도 추가했습니다. 이 테스트는 실제 파일 스트림과 복원 로직을 확인하지만 **시스템 파일 선택기 UI를 직접 누르는 테스트는 아니므로 실기기 QA가 여전히 필요합니다.**
 
+## 로컬 자동 QA (Windows)
+
+GitHub Actions 없이 Windows 노트북에서 빌드·에뮬레이터·실기기·AI·회귀 테스트와 JSON/JUnit/HTML 보고서를 실행하려면 [로컬 QA 안내](LOCAL_QA_WINDOWS.md)를 따르세요. 진입점은 `mobile/scripts/setup-qa.ps1`, `mobile/scripts/run-qa.ps1`입니다.
+
 ## Android 정식 릴리스 빌드 준비
 
 Google Play 업로드용 AAB는 소유자만 보유한 **업로드 서명키**를 사용하며, 서명키·비밀번호는 저장소에 포함하지 않습니다. `mobile/gradle.properties`의 `stillnoteVersionCode`, `stillnoteVersionName`으로 버전을 관리합니다. PR CI는 **폐기용 임시 키로 AAB 빌드만 확인**하고 실제 AAB는 업로드하지 않습니다. 소유자 서명 AAB는 GitHub Actions의 `Android signed release AAB` 워크플로를 `main`에서 수동 실행하도록 구성했습니다. 서명 Secret을 등록하지 않으면 정식 빌드가 실패합니다.

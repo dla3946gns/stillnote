@@ -1,0 +1,168 @@
+"""Parsers for `am instrument -r` raw output, Gradle JUnit XML, dumpsys meminfo and AI QA log lines."""
+from __future__ import annotations
+
+import dataclasses
+import re
+from pathlib import Path
+from xml.etree import ElementTree as ET
+
+
+@dataclasses.dataclass
+class InstrumentedResult:
+    class_name: str
+    method: str
+    status: str            # passed | failed | skipped
+    message: str = ''
+    duration_s: float = 0.0
+
+    @property
+    def full_name(self) -> str:
+        return f'{self.class_name}#{self.method}'
+
+
+@dataclasses.dataclass
+class InstrumentationRun:
+    results: list[InstrumentedResult]
+    completed: bool          # INSTRUMENTATION_CODE seen and no process crash
+    crash: str = ''
+
+
+# AndroidJUnitRunner status codes
+_START, _OK, _ERROR, _FAILURE, _IGNORED, _ASSUMPTION = 1, 0, -1, -2, -3, -4
+
+
+def parse_instrumentation(raw: str) -> InstrumentationRun:
+    """Parse `adb shell am instrument -r -w` output. Unknown/partial output yields completed=False."""
+    results: list[InstrumentedResult] = []
+    values: dict[str, str] = {}
+    last_key = None
+    started: dict[str, float] = {}
+    completed = False
+    crash = ''
+    clock = 0.0
+    for line in raw.splitlines():
+        line = line.rstrip('\r')
+        if line.startswith('INSTRUMENTATION_STATUS: '):
+            key, _, value = line[len('INSTRUMENTATION_STATUS: '):].partition('=')
+            values[key] = value
+            last_key = key
+        elif line.startswith('INSTRUMENTATION_STATUS_CODE: '):
+            code = int(line.split(':', 1)[1].strip())
+            cls, method = values.get('class', ''), values.get('test', '')
+            name = f'{cls}#{method}'
+            clock += 1
+            if code == _START:
+                started[name] = clock
+            elif cls and method:
+                stack = values.get('stack', '')
+                message = stack.strip().splitlines()[0] if stack.strip() else ''
+                status = {_OK: 'passed', _ERROR: 'failed', _FAILURE: 'failed',
+                          _IGNORED: 'skipped', _ASSUMPTION: 'skipped'}.get(code, 'failed')
+                results = [r for r in results if r.full_name != name]  # assumption -> OK duplicates
+                results.append(InstrumentedResult(cls, method, status, message))
+            values, last_key = {}, None
+        elif line.startswith('INSTRUMENTATION_RESULT: '):
+            key, _, value = line[len('INSTRUMENTATION_RESULT: '):].partition('=')
+            if key == 'shortMsg' and value:
+                crash = value
+            last_key = None
+        elif line.startswith('INSTRUMENTATION_CODE: '):
+            completed = True
+        elif line.startswith('INSTRUMENTATION_FAILED') or 'Process crashed' in line:
+            crash = crash or line.strip()
+        elif last_key is not None:
+            values[last_key] = values.get(last_key, '') + '\n' + line
+    # A test that started but never reported was interrupted by a crash/timeout.
+    finished = {r.full_name for r in results}
+    for name in started:
+        if name not in finished:
+            cls, method = name.split('#', 1)
+            results.append(InstrumentedResult(cls, method, 'failed', crash or 'interrupted before completion'))
+    return InstrumentationRun(results, completed and not crash, crash)
+
+
+@dataclasses.dataclass
+class HostTestResult:
+    class_name: str
+    name: str
+    status: str
+    message: str
+    duration_s: float
+
+
+def parse_junit_dir(directory: Path) -> list[HostTestResult]:
+    """Read every Gradle `TEST-*.xml` file below directory."""
+    results = []
+    for file in sorted(directory.rglob('TEST-*.xml')):
+        root = ET.parse(file).getroot()
+        for case in root.iter('testcase'):
+            status, message = 'passed', ''
+            failure = case.find('failure')
+            if failure is None:
+                failure = case.find('error')
+            if failure is not None:
+                status, message = 'failed', (failure.get('message') or failure.text or '').strip()[:500]
+            elif case.find('skipped') is not None:
+                status = 'skipped'
+            results.append(HostTestResult(case.get('classname', ''), case.get('name', ''), status, message,
+                                          float(case.get('time', '0') or 0)))
+    return results
+
+
+_PSS = re.compile(r'^\s*TOTAL PSS:\s*(\d+)', re.MULTILINE)
+_TOTAL = re.compile(r'^\s*TOTAL\s+(\d+)', re.MULTILINE)
+
+
+def parse_meminfo_pss_kib(text: str) -> int | None:
+    match = _PSS.search(text) or _TOTAL.search(text)
+    return int(match.group(1)) if match else None
+
+
+_AI_LINE = re.compile(r'AJNotesAiQA[^:]*:\s*(?P<body>(?:capability|real|simulated)\b.*)$')
+_KV = re.compile(r'(\w+)=([^\s]+)')
+
+
+def parse_ai_log(logcat: str) -> list[dict[str, str]]:
+    """Lines like `AJNotesAiQA: real op=PROOFREAD case=seed1 outcome=SUCCESS ms=812 pss_kib=9000`."""
+    events = []
+    for line in logcat.splitlines():
+        match = _AI_LINE.search(line)
+        if not match:
+            continue
+        body = match.group('body')
+        event = {'kind': body.split()[0]}
+        event.update(dict(_KV.findall(body)))
+        events.append(event)
+    return events
+
+
+_FATAL_START = re.compile(r'AndroidRuntime.*FATAL EXCEPTION')
+_TAG = re.compile(r'^\S+\s+\S+\s+\d+\s+\d+\s+[VDIWEF]\s+(?P<tag>[^:]+?)\s*:')
+
+
+def filter_logcat(text: str, packages: tuple[str, ...], tags: tuple[str, ...]) -> str:
+    """Keep only allow-listed tags, and AndroidRuntime crash blocks that belong to our packages.
+
+    Device logs contain other apps' data; nothing else is retained.
+    """
+    kept: list[str] = []
+    block: list[str] = []
+
+    def flush() -> None:
+        if block and any(p in line for line in block for p in packages):
+            kept.extend(block)
+        block.clear()
+
+    for line in text.splitlines():
+        match = _TAG.match(line)
+        tag = match.group('tag').strip() if match else ''
+        if tag == 'AndroidRuntime':
+            if _FATAL_START.search(line):
+                flush()
+            block.append(line)
+            continue
+        flush()
+        if tag in tags:
+            kept.append(line)
+    flush()
+    return '\n'.join(kept) + ('\n' if kept else '')

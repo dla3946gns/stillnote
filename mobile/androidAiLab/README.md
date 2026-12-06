@@ -35,6 +35,14 @@ Only after the tester explicitly permits model downloads may the command include
 
 Smoke success requires a ready model and a nonblank response for each operation. It does not establish Korean semantic quality. Full 78-case QA, editor integration, build verification and store policy review are separate release gates. No production release is authorized by this experiment.
 
+## Local QA tests
+
+`mobile/scripts/run-qa.ps1` (see `mobile/LOCAL_QA_WINDOWS.md`) also runs:
+
+- `AiCapabilityProbeTest`: status checks only, never downloads or infers.
+- `SimulatedAiResponseQaTest`: scripted (fake) responses through the shared validator, approval/undo and async/duplicate handling. Emulator-safe; says nothing about real model quality.
+- `AiRealModelQaTest`: opt-in (`aiSmoke=true`) real inference with latency and PSS logs (`AJNotesAiQA`), and an airplane-mode rerun. Download only with `allowModelDownload=true`.
+
 ## Status
 
 Source only until Gradle compilation and device tests have actually completed. The two built-in Korean samples are smoke fixtures, not the full QA corpus.

@@ -52,6 +52,14 @@ android {
             keyPassword = uploadKeyPassword!!
         }
     }
+    // Local QA builds (-PstillnoteQaBuild=true, used by mobile/scripts/run-qa.ps1) install as
+    // com.stillnotes.app.qa beside the real app, so automation never reads or wipes real notes.
+    if (providers.gradleProperty("stillnoteQaBuild").orNull == "true") {
+        buildTypes.getByName("debug") {
+            applicationIdSuffix = ".qa"
+            versionNameSuffix = "-qa"
+        }
+    }
     buildTypes.getByName("release") {
         isDebuggable = false
         if (releaseSigningConfigured) {
