@@ -34,7 +34,8 @@ def scrub_path(value: str) -> str:
 
 
 def make_context(repo: Path, target: str, suite: str, strict: bool) -> RunContext:
-    status = git(repo, 'status', '--porcelain', '--untracked-files=no')
+    # Untracked files count too: they can change what Gradle builds. Ignored files (.qa-local/) do not.
+    status = git(repo, 'status', '--porcelain', '--untracked-files=normal')
     java = android_env.java_command()
     java_version = ''
     if java:
@@ -56,6 +57,8 @@ def make_context(repo: Path, target: str, suite: str, strict: bool) -> RunContex
             'host.java': java_version,
             'android.sdk': scrub_path(str(sdk.root)) if sdk.root else 'not found',
             'android.emulatorAbi': android_env.host_abi(),
+            'git.describe': git(repo, 'describe', '--always', '--dirty', '--abbrev=12') or 'unknown',
+            'git.changedFiles': str(len([line for line in status.splitlines() if line.strip()])),
         },
         strict=strict,
     )
@@ -68,6 +71,7 @@ def output_dir(repo: Path, context: RunContext) -> Path:
 
 
 def finish(recorder: Recorder, output: Path) -> int:
+    proc.sanitize_tree(output)   # child-process logs (emulator, Appium, Gradle) are redacted too
     document = reports.write_all(recorder, output)
     counts = document['counts']
     print(f"\nVerdict: {document['verdict']} (exit {document['exitCode']})")
@@ -117,12 +121,16 @@ def cmd_run(args: argparse.Namespace) -> int:
         serial=args.serial, connect=args.connect, pair=args.pair, allow_model_download=args.allow_model_download,
         headless=args.headless, keep_emulator=args.keep_emulator, keep_apps=args.keep_apps,
         skip_build=args.skip_build, skip_appium=args.skip_appium, strict=args.strict,
+        allow_qa_app_replace=args.allow_qa_app_replace,
         build_timeout=args.build_timeout, test_timeout=args.test_timeout, boot_timeout=args.boot_timeout)
     try:
         suites.validate(options)
     except suites.UsageError as error:
         print(f'Usage error: {error}', file=sys.stderr)
         return int(ExitCode.USAGE)
+    for value, label in ((args.serial, 'device'), (args.connect, 'adb-address'), (args.pair, 'adb-address'),
+                         (args.udid, 'udid')):
+        proc.register_sensitive(value, label)
     context = make_context(repo, options.target, options.suite, options.strict)
     if options.allow_model_download:
         context.environment['ai.modelDownloadConsent'] = 'explicit (-AllowModelDownload)'
@@ -142,9 +150,8 @@ def cmd_run(args: argparse.Namespace) -> int:
             'Ctrl+C로 중단됨', Failure.TIMEOUT)
     except Exception as error:  # automation bug: still write what we have
         recorder.add(TestCase('RUN-INTERNAL', '자동화 내부 오류', 'run', Mode.PROBE, '오류 없이 실행')).failed(
-            f'{type(error).__name__}: {error}', Failure.TEST)
-        finish(recorder, output)
-        return int(ExitCode.INTERNAL)
+            proc.redact(f'{type(error).__name__}: {error}'), Failure.INTERNAL)
+        return finish(recorder, output)
     return finish(recorder, output)
 
 
@@ -208,6 +215,7 @@ def build_parser() -> argparse.ArgumentParser:
     run.add_argument('--connect', help='host:port for wireless ADB')
     run.add_argument('--pair', help='host:port for wireless pairing; code from QA_ADB_PAIRING_CODE')
     run.add_argument('--allow-model-download', action='store_true')
+    run.add_argument('--allow-qa-app-replace', action='store_true')
     run.add_argument('--headless', action='store_true')
     run.add_argument('--keep-emulator', action='store_true')
     run.add_argument('--keep-apps', action='store_true')
@@ -226,7 +234,15 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+MIN_PYTHON = (3, 10)
+
+
 def main(argv: list[str] | None = None) -> int:
+    if sys.version_info[:2] < MIN_PYTHON:
+        print(f'Python {MIN_PYTHON[0]}.{MIN_PYTHON[1]}+ is required (found {platform.python_version()})',
+              file=sys.stderr)
+        return int(ExitCode.ENVIRONMENT)
+    proc.register_sensitive(str(Path.home()) if str(Path.home()) not in ('/', '') else None, 'home')
     parser = build_parser()
     try:
         args = parser.parse_args(argv)

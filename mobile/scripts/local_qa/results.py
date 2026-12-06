@@ -27,6 +27,7 @@ class Mode(str, enum.Enum):
     AI_SIMULATED = 'ai-simulated'    # scripted fake model responses through the real validator
     AI_REAL = 'ai-real'              # actual on-device model inference
     PROBE = 'probe'                  # environment / capability inspection
+    BUILD = 'build'                  # compiling/packaging; never proof that the product works
     MANUAL = 'manual'                # needs a human; never auto-passed
 
 
@@ -39,6 +40,7 @@ class Failure(str, enum.Enum):
     TIMEOUT = 'timeout'
     ARTIFACT = 'artifact-collection-failure'
     USAGE = 'usage-error'
+    INTERNAL = 'automation-internal-error'
 
 
 class ExitCode(enum.IntEnum):
@@ -56,6 +58,7 @@ class ExitCode(enum.IntEnum):
 
 # Priority when several problems occur: the most actionable root cause wins.
 _FAILURE_EXIT = {
+    Failure.INTERNAL: ExitCode.INTERNAL,
     Failure.USAGE: ExitCode.USAGE,
     Failure.ENVIRONMENT: ExitCode.ENVIRONMENT,
     Failure.DEVICE: ExitCode.DEVICE,
@@ -64,7 +67,7 @@ _FAILURE_EXIT = {
     Failure.TEST: ExitCode.TEST_FAILURE,
     Failure.ARTIFACT: ExitCode.ARTIFACT,
 }
-_PRIORITY = [Failure.USAGE, Failure.ENVIRONMENT, Failure.DEVICE, Failure.BUILD, Failure.TIMEOUT,
+_PRIORITY = [Failure.INTERNAL, Failure.USAGE, Failure.ENVIRONMENT, Failure.DEVICE, Failure.BUILD, Failure.TIMEOUT,
              Failure.TEST, Failure.ARTIFACT]
 
 
@@ -166,6 +169,9 @@ class Recorder:
         return result
 
 
+NON_PRODUCT = frozenset({Mode.PROBE, Mode.BUILD, Mode.MANUAL})
+
+
 def verdict(cases: list[TestCase], artifact_errors: list[str], strict: bool = False) -> tuple[str, ExitCode]:
     """Overall verdict. Never PASS when nothing ran or a required test did not run."""
     kinds = {case.failure_kind for case in cases
@@ -181,8 +187,9 @@ def verdict(cases: list[TestCase], artifact_errors: list[str], strict: bool = Fa
     required_not_run = [c for c in cases if c.required and c.status == Status.NOT_RUN]
     if required_not_run:
         return 'INCOMPLETE', ExitCode.INCOMPLETE
-    passed = [c for c in cases if c.status == Status.PASSED]
-    if not passed:
+    # Builds, probes and manual placeholders prove nothing about the product on their own.
+    product_passed = [c for c in cases if c.status == Status.PASSED and c.required and c.mode not in NON_PRODUCT]
+    if not product_passed:
         return 'INCOMPLETE', ExitCode.INCOMPLETE
     skipped = [c for c in cases if c.status == Status.SKIPPED and c.required]
     if artifact_errors or Failure.ARTIFACT in kinds:

@@ -7,6 +7,7 @@ import json
 from pathlib import Path
 from xml.etree import ElementTree as ET
 
+from . import proc
 from .results import Mode, Recorder, Status, verdict
 
 SCHEMA_VERSION = 1
@@ -27,7 +28,21 @@ def _sha256(path: Path) -> str:
     return digest.hexdigest()
 
 
+def _redact_all(value):
+    if isinstance(value, str):
+        return proc.redact(value)
+    if isinstance(value, list):
+        return [_redact_all(v) for v in value]
+    if isinstance(value, dict):
+        return {k: _redact_all(v) for k, v in value.items()}
+    return value
+
+
 def build_document(recorder: Recorder, output: Path) -> dict:
+    return _redact_all(_build_document(recorder, output))
+
+
+def _build_document(recorder: Recorder, output: Path) -> dict:
     result, exit_code = verdict(recorder.cases, recorder.artifact_errors, recorder.context.strict)
     cases = []
     for case in recorder.cases:

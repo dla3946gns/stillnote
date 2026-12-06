@@ -37,9 +37,47 @@ _SECRET = re.compile(
     r'(?i)\b(password|passwd|token|secret|api[-_]?key|artifact[-_]?key|pair(?:ing)?[-_]?code)\b(\s*[=:]\s*)(\S+)')
 
 
+# Identifiers that must never reach a report or log: device serials, wireless ADB addresses, UDIDs, ...
+_SENSITIVE: dict[str, str] = {}
+_IPV4 = re.compile(r'(?<![\d.])(?:(?:25[0-5]|2[0-4]\d|1?\d?\d)\.){3}(?:25[0-5]|2[0-4]\d|1?\d?\d)(?::\d{2,5})?(?![\d.])')
+_WINDOWS_HOME = re.compile(r'(?i)\b([A-Z]:[\\/]+Users[\\/]+)[^\\/\s"\'<>|]+')
+_POSIX_HOME = re.compile(r'(?<![\w.])/(home|Users)/[^/\s"\'<>]+')
+
+
+def register_sensitive(value: str | None, label: str) -> None:
+    """Remember a run-specific identifier so redact() masks it everywhere."""
+    if value and len(value) >= 4:
+        _SENSITIVE[value] = f'<{label}>'
+
+
+def clear_sensitive() -> None:
+    _SENSITIVE.clear()
+
+
 def redact(text: str) -> str:
-    """Mask obvious credentials before anything is written to a report or log file."""
-    return _SECRET.sub(lambda m: m.group(1) + m.group(2) + '***', text)
+    """Mask credentials, registered identifiers, IPv4 addresses and personal home paths."""
+    for value in sorted(_SENSITIVE, key=len, reverse=True):
+        text = text.replace(value, _SENSITIVE[value])
+    text = _SECRET.sub(lambda m: m.group(1) + m.group(2) + '***', text)
+    text = _IPV4.sub('<ip>', text)
+    text = _WINDOWS_HOME.sub(lambda m: m.group(1) + '<user>', text)
+    return _POSIX_HOME.sub(lambda m: f'/{m.group(1)}/<user>', text)
+
+
+TEXT_SUFFIXES = {'.txt', '.log', '.xml', '.json', '.md', '.html'}
+
+
+def sanitize_tree(directory: Path) -> int:
+    """Redact every text artifact in place (e.g. emulator/Appium logs written directly by child processes)."""
+    changed = 0
+    for path in directory.rglob('*'):
+        if path.is_file() and path.suffix.lower() in TEXT_SUFFIXES:
+            original = path.read_text(encoding='utf-8', errors='replace')
+            cleaned = redact(original)
+            if cleaned != original:
+                path.write_text(cleaned, encoding='utf-8')
+                changed += 1
+    return changed
 
 
 def display(command: Sequence[str]) -> str:
@@ -58,7 +96,7 @@ def which(name: str, extra_dirs: Sequence[Path] = ()) -> str | None:
 
 
 def run(command: Sequence[str], *, timeout: float, cwd: Path | None = None, env: dict | None = None,
-        log: Path | None = None, input_text: str | None = None) -> Completed:
+        log: Path | None = None, input_text: str | None = None, log_output: bool = True) -> Completed:
     """Run to completion. Raises CommandTimeout (after killing the process) and ToolMissing."""
     start = time.monotonic()
     merged = None if env is None else {**os.environ, **env}
@@ -71,13 +109,19 @@ def run(command: Sequence[str], *, timeout: float, cwd: Path | None = None, env:
     except subprocess.TimeoutExpired as error:
         output = error.output if isinstance(error.output, str) else (error.output or b'').decode('utf-8', 'replace')
         if log:
-            _write_log(log, command, output + f'\n[TIMEOUT after {timeout:.0f}s]')
+            _write_log(log, command, (output if log_output else _withheld(output)) + f'\n[TIMEOUT after {timeout:.0f}s]')
         raise CommandTimeout(command, timeout, output) from error
     completed = Completed([str(c) for c in command], proc.returncode, proc.stdout or '',
                           round(time.monotonic() - start, 3))
     if log:
-        _write_log(log, command, completed.output + f'\n[exit {completed.returncode}]')
+        body = completed.output if log_output else _withheld(completed.output)
+        _write_log(log, command, body + f'\n[exit {completed.returncode}]')
     return completed
+
+
+def _withheld(output: str) -> str:
+    return f'[output withheld from log: {len(output)} chars; may contain other apps\' data]'
+
 
 
 def _write_log(log: Path, command: Sequence[str], output: str) -> None:

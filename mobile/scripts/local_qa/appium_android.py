@@ -3,10 +3,15 @@
 Complements the Compose instrumentation tests by driving the installed app from outside, through
 accessibility labels a user (or TalkBack) sees. Synthetic notes only; the production app is never
 targeted because the capabilities pin the QA package.
+
+Each run starts its own Appium server on a free port with a random base path, so the driver can only
+ever talk to the server this run owns (never a server someone else left running on 4723).
 """
 from __future__ import annotations
 
 import json
+import secrets
+import socket
 import time
 import urllib.error
 import urllib.request
@@ -16,13 +21,21 @@ from . import android_env, proc
 from .adb import QA_APP
 from .results import Failure, Mode, TestCase
 
-HOST, PORT = '127.0.0.1', 4723
+HOST = '127.0.0.1'
 
 
-def capabilities(serial: str) -> dict:
+def free_port(start: int = 4723, end: int = 4823) -> int:
+    for port in range(start, end):
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+            if sock.connect_ex((HOST, port)) != 0:
+                return port
+    raise RuntimeError('No free port for Appium in 4723-4822')
+
+
+def capabilities(serial: str, system_port: int | None = None) -> dict:
     if not serial:
         raise ValueError('An explicit device serial is required')
-    return {
+    caps = {
         'platformName': 'Android',
         'appium:automationName': 'UiAutomator2',
         'appium:udid': serial,
@@ -32,19 +45,50 @@ def capabilities(serial: str) -> dict:
         'appium:autoGrantPermissions': False,
         'appium:newCommandTimeout': 120,
     }
+    if system_port:
+        caps['appium:systemPort'] = system_port
+    return caps
 
 
-def server_ready(timeout: float = 60) -> bool:
-    deadline = time.monotonic() + timeout
-    while time.monotonic() < deadline:
-        try:
-            with urllib.request.urlopen(f'http://{HOST}:{PORT}/status', timeout=5) as response:
-                if json.load(response).get('value', {}).get('ready'):
-                    return True
-        except (urllib.error.URLError, OSError, ValueError):
-            pass
-        time.sleep(2)
-    return False
+class OwnedServer:
+    """An Appium server process started by this run, reachable only under its random base path."""
+
+    def __init__(self, process, port: int, base_path: str):
+        self.process, self.port, self.base_path = process, port, base_path
+
+    @property
+    def url(self) -> str:
+        return f'http://{HOST}:{self.port}{self.base_path}'
+
+    def ready(self, timeout: float = 60) -> bool:
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            if self.process.poll() is not None:
+                return False   # our process died; whatever answers on the port is not ours
+            try:
+                with urllib.request.urlopen(f'{self.url}/status', timeout=5) as response:
+                    if json.load(response).get('value', {}).get('ready'):
+                        return True
+            except (urllib.error.URLError, OSError, ValueError):
+                pass
+            time.sleep(2)
+        return False
+
+    def stop(self) -> None:
+        if self.process.poll() is None:
+            self.process.terminate()
+            try:
+                self.process.wait(timeout=20)
+            except Exception:
+                self.process.kill()
+
+
+def start_server(session, appium: str, env: dict) -> OwnedServer:
+    port = free_port()
+    base_path = '/ajnotes-' + secrets.token_hex(6)
+    process = proc.start_background([appium, '--address', HOST, '--port', str(port), '--base-path', base_path],
+                                    session.logs / 'appium-server.log', env=env)
+    return OwnedServer(process, port, base_path)
 
 
 FLOWS = [
@@ -58,52 +102,74 @@ FLOWS = [
 def run(session, handle) -> None:
     """Entry used by suites.run_device_suites."""
     cases = {cid: session.add(TestCase(cid, name, 'appium', Mode.APPIUM, expected)) for cid, name, expected in FLOWS}
+
+    def not_run(reason: str) -> None:
+        for case in cases.values():
+            if case.actual == '':
+                case.not_run(reason, Failure.ENVIRONMENT)
+
     try:
         from appium import webdriver
         from appium.options.android import UiAutomator2Options
         from appium.webdriver.common.appiumby import AppiumBy
     except ImportError:
-        for case in cases.values():
-            case.not_run('Appium-Python-Client가 없음 (setup-qa.ps1 -Install)', Failure.ENVIRONMENT)
+        not_run('Appium-Python-Client가 없음 (setup-qa.ps1 -Install)')
         return
     appium = android_env.appium_command(session.qa_home)
     if not appium:
-        for case in cases.values():
-            case.not_run('Appium 서버 미설치 (setup-qa.ps1 -Install)', Failure.ENVIRONMENT)
+        not_run('Appium 서버 미설치 (setup-qa.ps1 -Install)')
         return
     env = {'APPIUM_HOME': str(session.qa_home / 'appium-home')}
     if session.sdk.root:
         env.update({'ANDROID_HOME': str(session.sdk.root), 'ANDROID_SDK_ROOT': str(session.sdk.root)})
-    server = proc.start_background([appium, '--address', HOST, '--port', str(PORT)],
-                                   session.logs / 'appium-server.log', env=env)
+    server = start_server(session, appium, env)
     driver = None
     try:
-        if not server_ready():
-            for case in cases.values():
-                case.not_run('Appium 서버가 60초 안에 준비되지 않음 (appium-server.log)', Failure.ENVIRONMENT)
+        if not server.ready():
+            not_run('이 실행이 시작한 Appium 서버가 60초 안에 준비되지 않음 (appium-server.log)')
             return
-        options = UiAutomator2Options().load_capabilities(capabilities(handle.adb.serial or ''))
-        driver = webdriver.Remote(f'http://{HOST}:{PORT}', options=options)
+        options = UiAutomator2Options().load_capabilities(
+            capabilities(handle.adb.serial or '', free_port(8200, 8300)))
+        driver = webdriver.Remote(server.url, options=options)
         driver.implicitly_wait(10)
-        _flows(session, driver, AppiumBy, cases)
+        _flows(session, handle, driver, AppiumBy, cases)
     except Exception as error:  # session creation problems
-        for case in cases.values():
-            if case.actual == '':
-                case.not_run(f'Appium 세션 실패: {error}', Failure.ENVIRONMENT)
+        not_run(proc.redact(f'Appium 세션 실패: {error}'))
     finally:
         if driver is not None:
             try:
                 driver.quit()
             except Exception:
                 pass
-        server.terminate()
-        try:
-            server.wait(timeout=20)
-        except Exception:
-            server.kill()
+        server.stop()
 
 
-def _flows(session, driver, by, cases: dict[str, TestCase]) -> None:
+def capture_allowed(session, handle, driver, case_id: str) -> bool:
+    """Screenshots and page source only while unlocked and the QA app is in front."""
+    if handle.adb.keyguard_showing():
+        session.recorder.artifact_error(f'{case_id}: screen locked; capture skipped for privacy')
+        return False
+    package = getattr(driver, 'current_package', None)
+    if package != QA_APP:
+        session.recorder.artifact_error(f'{case_id}: foreground is {package or "unknown"}; capture skipped for privacy')
+        return False
+    return True
+
+
+def save_screenshot(session, driver, case: TestCase, path) -> bool:
+    try:
+        ok = driver.save_screenshot(str(path))
+    except Exception as error:
+        session.recorder.artifact_error(f'{case.id}: screenshot failed: {proc.redact(str(error))}')
+        return False
+    if not ok or not path.is_file() or path.stat().st_size == 0:
+        session.recorder.artifact_error(f'{case.id}: screenshot was not written')
+        return False
+    case.screenshots.append(str(path))
+    return True
+
+
+def _flows(session, handle, driver, by, cases: dict[str, TestCase]) -> None:
     title = 'AJ QA ' + uuid.uuid4().hex[:8]
     body = '가상 Appium 메모 😀 3월 15일'
     shots = session.shots
@@ -123,22 +189,23 @@ def _flows(session, driver, by, cases: dict[str, TestCase]) -> None:
         path = shots / f'{case_id}.png'
         try:
             action()
-            driver.save_screenshot(str(path))
-            case.screenshots.append(str(path))
-            case.passed(duration_s=round(time.monotonic() - start, 3))
-            return True
         except Exception as error:
-            try:
-                driver.save_screenshot(str(path))
-                case.screenshots.append(str(path))
-                source = session.logs / f'{case_id}.page-source.xml'
-                source.write_text(driver.page_source, encoding='utf-8')
-                case.logs.append(str(source))
-            except Exception as capture_error:
-                session.recorder.artifact_error(f'{case_id}: capture failed: {capture_error}')
-            case.failed(f'{type(error).__name__}: {str(error).splitlines()[0] if str(error) else ""}',
+            if capture_allowed(session, handle, driver, case_id):
+                save_screenshot(session, driver, case, path)
+                try:
+                    source = session.logs / f'{case_id}.page-source.xml'
+                    source.write_text(proc.redact(driver.page_source), encoding='utf-8')
+                    case.logs.append(str(source))
+                except Exception as capture_error:
+                    session.recorder.artifact_error(f'{case_id}: page source failed: {capture_error}')
+            message = str(error).splitlines()[0] if str(error) else ''
+            case.failed(proc.redact(f'{type(error).__name__}: {message}'),
                         duration_s=round(time.monotonic() - start, 3))
             return False
+        if capture_allowed(session, handle, driver, case_id):
+            save_screenshot(session, driver, case, path)
+        case.passed(duration_s=round(time.monotonic() - start, 3))
+        return True
 
     def create() -> None:
         find_desc('새 메모').click()

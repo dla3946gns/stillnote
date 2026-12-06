@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 from pathlib import Path
 
 from . import proc
@@ -39,9 +40,21 @@ def latest_result(repo: Path) -> Path | None:
     return results[-1] if results else None
 
 
+def copy_evidence(session, result_file: Path) -> Path:
+    """Copy PR #52's evidence into this report folder so it is hashed and survives later runs."""
+    destination = session.output / 'ios'
+    destination.mkdir(parents=True, exist_ok=True)
+    copied = destination / 'result.json'
+    copied.write_text(proc.redact(result_file.read_text(encoding='utf-8')), encoding='utf-8')
+    for shot in result_file.parent.glob('*.png'):
+        shutil.copy2(shot, destination / shot.name)
+    return copied
+
+
 def ingest(session, result_file: Path | None, failure: str = '') -> None:
     data = {}
     if result_file and result_file.is_file():
+        result_file = copy_evidence(session, result_file)
         data = json.loads(result_file.read_text(encoding='utf-8'))
     steps = data.get('steps', [])
     for step, description in SMOKE_STEPS:
@@ -69,6 +82,7 @@ def _first_missing(steps: list[str]) -> str | None:
 
 def run(session, udid: str | None, ios_version: str | None) -> None:
     repo = session.repo
+    proc.register_sensitive(udid, 'udid')
     script = tools_script(repo)
     tools = session.add(TestCase('IOS-TOOLS', 'PR #52 Windows-iPhone 도구 확인', 'ios-environment', Mode.PROBE,
                                  'ios-device-test.ps1 및 .ios-device 환경 존재'))

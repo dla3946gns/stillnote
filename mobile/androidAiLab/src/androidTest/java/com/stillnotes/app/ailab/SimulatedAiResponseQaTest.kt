@@ -64,7 +64,9 @@ class SimulatedAiResponseQaTest {
     fun closeModel() = model.close()
 
     private fun log(case: String, outcome: String) {
-        Log.i(TAG, "simulated case=$case outcome=$outcome")
+        val arguments = InstrumentationRegistry.getArguments()
+        Log.i(TAG, "simulated run=${arguments.getString("qaRunId") ?: "none"} " +
+            "test=${arguments.getString("qaTestId") ?: "none"} case=$case outcome=$outcome")
     }
 
     private fun proofread(input: String, output: String) =

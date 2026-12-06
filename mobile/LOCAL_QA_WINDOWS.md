@@ -2,7 +2,7 @@
 
 GitHub Actions 없이 Windows 노트북에서 Android 빌드·에뮬레이터·실기기·AI·회귀 QA를 실행하고 JSON·JUnit XML·HTML 보고서를 만듭니다. PowerShell 진입점은 얇은 래퍼이며, 실제 로직은 단위 테스트가 있는 Python 패키지 `mobile/scripts/local_qa`(표준 라이브러리만 사용, Appium 스위트만 Appium-Python-Client 필요)에 있습니다.
 
-> 상태: 코드와 자동화 자체 단위 테스트(54개)는 작성·실행했습니다. **실제 Windows·에뮬레이터·휴대전화에서는 아직 한 번도 실행하지 않았습니다.** 아래 "실기기 연결 후 확인할 항목"을 참고하세요.
+> 상태: 코드와 자동화 자체 단위 테스트(116개)는 작성·실행했습니다. **실제 Windows·에뮬레이터·휴대전화에서는 아직 한 번도 실행하지 않았습니다.** 아래 "실기기 연결 후 확인할 항목"을 참고하세요.
 
 ## 1. 최초 실행 (처음 한 번)
 
@@ -12,7 +12,7 @@ GitHub Actions 없이 Windows 노트북에서 Android 빌드·에뮬레이터·�
 git switch work/ai-ondevice-qa
 ./mobile/scripts/setup-qa.ps1            # 점검만. 아무것도 바꾸지 않음
 ./mobile/scripts/setup-qa.ps1 -Install   # 없는 것만 설치
-./mobile/scripts/run-qa.ps1 -SelfTest    # 자동화 자체 검사 (PowerShell 구문 + Python 54개)
+./mobile/scripts/run-qa.ps1 -SelfTest    # 자동화 자체 검사 (PowerShell 구문 + Python 116개)
 ./mobile/scripts/run-qa.ps1 -Suite Unit  # KMP 공통 단위 테스트 (130개 이상 실행 확인)
 ./mobile/scripts/run-qa.ps1 -Target Emulator
 ```
@@ -25,7 +25,7 @@ git switch work/ai-ondevice-qa
 | Android cmdline-tools | Google 공식 zip을 내려받아 압축 해제 | `<SDK>\cmdline-tools\latest` |
 | platform-tools(ADB), emulator, build-tools 36.0.0, API 35 Google APIs 이미지 | `sdkmanager` (라이선스는 직접 동의. `-AcceptAndroidLicenses`로 자동 동의 가능) | 기존 SDK 또는 `%LOCALAPPDATA%\Android\Sdk` |
 | Python 가상환경 + Appium-Python-Client 6.7.0 | `venv`, `pip` | `.qa-local\venv` |
-| Appium 4.0.2 + UiAutomator2 드라이버 | `npm --prefix`, `appium driver install` (전역 설치 없음) | `.qa-local\appium`, `.qa-local\appium-home` |
+| Appium 4.0.2 + UiAutomator2 드라이버 | `npm --prefix`, `appium driver install uiautomator2@<고정 버전>` (전역 설치 없음). 버전은 `local_qa/appium/versions.json`이 우선이며, 비어 있으면 처음 설치한 버전을 `.qa-local/appium-lock.json`에 기록해 이후 고정 | `.qa-local\appium`, `.qa-local\appium-home` |
 | `mobile\local.properties`의 `sdk.dir` | 파일이 없을 때만 작성 (Git 제외 파일) | |
 
 Android 플랫폼 37/37.1은 Gradle이 첫 빌드 때 받습니다. Gradle 자체는 저장소의 wrapper를 사용합니다.
@@ -47,7 +47,7 @@ Android 플랫폼 37/37.1은 Gradle이 첫 빌드 때 받습니다. Gradle 자�
 | `run-qa.ps1 -Target iOS -Udid <UDID> -IosVersion 26.1` | PR #52 도구가 있을 때 iPhone Smoke 결과를 보고서로 변환 |
 | `run-qa.ps1 -SelfTest` / `setup-qa.ps1 -SelfTest` | 자동화 자체 검사 |
 
-주요 옵션: `-Serial`(기기 여러 대), `-Connect host:port`(무선 ADB), `-Pair host:port`(무선 페어링, 코드는 환경 변수), `-AllowModelDownload`(모델 다운로드 명시 동의), `-Headless`, `-KeepEmulator`, `-KeepApps`, `-SkipBuild`(기존 APK 재사용, 결과에 "재빌드 안 함" 기록), `-SkipAppium`, `-Strict`(건너뜀도 미완료로 처리), `-BuildTimeoutSec`, `-TestTimeoutSec`, `-BootTimeoutSec`.
+주요 옵션: `-Serial`(기기 여러 대), `-Connect host:port`(무선 ADB), `-Pair host:port`(무선 페어링, 코드는 환경 변수), `-AllowModelDownload`(모델 다운로드 명시 동의), `-AllowQaAppReplace`(실기기에 이미 설치된 QA 앱의 데이터를 지워도 됨), `-Headless`, `-KeepEmulator`, `-KeepApps`, `-SkipBuild`(현재 커밋·깨끗한 작업 트리에서 run-qa.ps1이 빌드한 APK이고 SHA-256이 같을 때만 재사용), `-SkipAppium`, `-Strict`(건너뜀도 미완료로 처리), `-BuildTimeoutSec`, `-TestTimeoutSec`, `-BootTimeoutSec`.
 
 무선 ADB 예시(Android 11+ 개발자 옵션 → 무선 디버깅):
 
@@ -77,19 +77,29 @@ Remove-Item Env:QA_ADB_PAIRING_CODE
 | 4 | 기기 미연결·미승인·여러 대 |
 | 5 | 빌드 실패 |
 | 6 | 시간 초과 |
-| 7 | 미완료: 실패는 없지만 필요한 테스트가 실행되지 않음(`-Strict`면 건너뜀 포함). 실행된 테스트가 0개여도 7 |
+| 7 | 미완료: 실패는 없지만 필요한 테스트가 실행되지 않음(`-Strict`면 건너뜀 포함). 빌드·환경 확인(probe)만 통과하고 제품 테스트가 하나도 통과하지 않은 경우도 7 |
 | 8 | 테스트는 통과했지만 스크린샷·Logcat 수집 실패 |
-| 9 | 자동화 내부 오류 |
+| 9 | 자동화 내부 오류 (report.json의 exitCode도 9) |
 
 여러 문제가 겹치면 원인 순서(인자 → 환경 → 기기 → 빌드 → 시간 초과 → 테스트 → 산출물)로 가장 앞의 코드를 반환합니다.
 
 ## 3. 안전 장치
 
-- **정식 앱과 테스트 앱 분리:** `-PstillnoteQaBuild=true`로 빌드한 Debug 앱은 `com.stillnotes.app.qa`(테스트 APK `…qa.test`)로 설치되어 실제 `com.stillnotes.app`와 저장 공간이 다릅니다. AI Lab은 `com.stillnotes.app.ailab`입니다. ADB 래퍼는 이 4개 패키지 외의 설치·제거·계측 실행을 코드에서 거부하며 단위 테스트로 검증합니다. 정식 앱은 설치 여부만 확인합니다.
-- **기존 AVD 보존:** 전용 AVD `AJNotes_QA_API35`가 없을 때만 만들고(`--force` 미사용), 다른 AVD는 건드리지 않습니다. 5554가 아닌 빈 포트에서 실행하며 직접 시작한 에뮬레이터만 종료합니다.
-- **기기 상태 복원:** 다크 모드와 비행기 모드는 원래 값으로 되돌립니다. IME·오류 대화상자 설정 변경은 전용 에뮬레이터에서만 합니다.
-- **개인정보:** Logcat은 `AJNotes*`·`TestRunner` 태그와 QA 패키지의 크래시 블록만 남깁니다. 기기 시리얼은 해시로 기록합니다. 스크린샷 전 QA 앱을 앞으로 가져오고, 잠금 화면이면 촬영하지 않습니다. 실기기에서는 공유 사진 폴더에 저장하는 Play 캡처 테스트를 실행하지 않습니다. 결과물은 Git 제외 폴더 `.qa-local/`에만 저장합니다.
-- **모델 다운로드:** `-AllowModelDownload`를 줄 때만 테스트 인자 `allowModelDownload=true`를 전달합니다. 오프라인 검증에는 절대 전달하지 않습니다.
+- **정식 앱과 테스트 앱 분리:** `-PstillnoteQaBuild=true`로 빌드한 Debug 앱은 `com.stillnotes.app.qa`(테스트 APK `…qa.test`)로 설치되어 실제 `com.stillnotes.app`와 저장 공간이 다릅니다. AI Lab은 `com.stillnotes.app.ailab`입니다.
+  - 설치 직전 매번(`-SkipBuild` 포함) `aapt2`로 APK의 실제 패키지 이름과 테스트 APK의 instrumentation `targetPackage`를 확인합니다. 다르면 설치하지 않습니다.
+  - 설치 후 기기의 `pm list instrumentation`으로 러너가 QA 패키지를 대상으로 하는지 다시 확인하며, 정식 앱을 대상으로 하는 러너는 실행을 거부합니다.
+  - `NotesUiTest`도 실기기에서 대상 패키지가 `com.stillnotes.app`이면 메모 파일을 지우기 전에 중단합니다(에뮬레이터 CI는 기존대로 동작).
+  - ADB 래퍼는 QA 패키지 4개 외의 설치·제거·계측 실행을 코드에서 거부합니다.
+- **기존 설치 보존:** 실기기에 QA 앱이 이미 있으면 데이터 보호를 위해 중단합니다(`-AllowQaAppReplace`로 허용). 이번 실행 전에 있던 QA·AI Lab 앱은 끝나고 제거하지 않으며, 이번 실행이 설치한 것만 제거합니다.
+- **전용 AVD:** QA AVD는 `.qa-local/avd`(`ANDROID_AVD_HOME`)에만 만들고 소유 표식 파일을 남깁니다. 표식이 없거나 다른 경로를 가리키는 AVD는 재사용하지 않습니다. 사용자의 `~/.android/avd`는 목록에도 나타나지 않습니다. 5554가 아닌 빈 포트에서 실행하며 직접 시작한 에뮬레이터만 종료합니다.
+- **기기 상태 복원:** 다크 모드, 비행기 모드, Wi-Fi, 모바일 데이터를 원래 값으로 되돌리고 실제로 돌아왔는지 다시 읽어 확인합니다. 결과는 `DEVICE-RESTORE` 항목으로 보고하며, 복원 실패는 실패로 처리합니다. IME·오류 대화상자 설정 변경은 전용 에뮬레이터에서만 허용합니다.
+- **개인정보:**
+  - Logcat·`dumpsys` 원문은 `adb.log`에 남기지 않습니다. 테스트별 Logcat 파일에는 `AJNotes*`·`TestRunner` 태그와 QA 패키지의 크래시 블록만 남깁니다.
+  - 기기 시리얼·무선 ADB 주소·UDID·페어링 코드·IPv4·사용자 홈 경로는 모든 로그와 보고서에서 가립니다. 에뮬레이터·Appium·Gradle 로그도 보고서 작성 전에 일괄 처리합니다.
+  - 스크린샷과 Appium page source는 화면이 잠겨 있지 않고 QA 앱이 맨 앞에 있을 때만 수집합니다. 아니면 수집하지 않고 산출물 오류로 기록합니다.
+  - 실기기에서는 `sharedMediaCapture=false`를 넘겨 공유 사진 폴더에 아무것도 쓰지 않으며, 사진 폴더를 지우지도 않습니다. Play 캡처 테스트는 에뮬레이터 전용입니다.
+  - 결과물은 Git 제외 폴더 `.qa-local/`에만 저장합니다.
+- **모델 다운로드:** `-AllowModelDownload`를 줄 때만 `allowModelDownload=true`를 전달합니다. 오프라인 검증에는 Python과 Kotlin 양쪽에서 함께 쓰는 것을 막습니다.
 
 ## 4. AI QA 구성
 
@@ -98,11 +108,11 @@ Remove-Item Env:QA_ADB_PAIRING_CODE
 | 지원 여부 | `AiCapabilityProbeTest` (상태 확인만, 다운로드·추론 없음), AICore 버전 | `probe` |
 | 가상 응답 | `SimulatedAiResponseQaTest`: 한국어 교정 수락, 숫자·URL·이모지·이름 보존, 요약 사실 검사, 빈/과대/답변형 응답 거부, 명시적 승인·실행 취소·저장 전 디스크 불변, 늦은·중복·이전 응답 무시, 미지원 기기 NotReady | `ai-simulated` |
 | 입력 가드 | 기존 `AndroidLocalNoteAiTest` | `instrumented` |
-| 실제 추론 | `AiRealModelQaTest`(지연 시간·PSS 측정) + 기존 `AndroidLocalNoteAiSmokeTest`, 모델 READY일 때만 | `ai-real` |
-| 오프라인 | 실제 추론을 비행기 모드에서 다시 실행 | `ai-real` |
-| 사람 확인 | A2, A5, A8, A10, A12 | `manual` (항상 건너뜀으로 표시) |
+| 실제 추론 | `AiRealModelQaTest`(지연 시간·PSS 측정) + 기존 `AndroidLocalNoteAiSmokeTest`, 모델 READY일 때만. 추론 완료(inference)·검증기 수락/거부(validation)·품질(quality=UNVERIFIED)을 따로 기록 | `ai-real` |
+| 오프라인 | 비행기 모드·Wi-Fi·모바일 데이터를 끄고 IP·DNS ping이 실패하는 것을 확인한 뒤 실제 추론 재실행 (USB 연결만, 무선 ADB는 미실행 처리) | `ai-real` |
+| 사람 확인 | 응답 품질(AI-QUALITY), A2, A5, A8, A10, A12 | `manual` (항상 건너뜀으로 표시) |
 
-에뮬레이터에는 AICore가 없으므로 실제 추론 항목은 사유와 함께 `skipped`로 기록됩니다. `ai-simulated` 결과는 앱 쪽 안전 장치 검증일 뿐 모델 품질과 무관하며, 보고서는 두 모드를 별도로 집계합니다.
+모든 AI 로그 줄에는 `run=<runId> test=<testId>`가 붙고, 측정값은 같은 실행·같은 테스트의 줄만 연결합니다. 에뮬레이터에는 AICore가 없으므로 실제 추론 항목은 사유와 함께 `skipped`로 기록됩니다. `ai-simulated` 결과는 앱 쪽 안전 장치 검증일 뿐 모델 품질과 무관하며, 보고서는 두 모드를 별도로 집계합니다.
 
 ## 5. 보고서
 
@@ -110,11 +120,11 @@ Remove-Item Env:QA_ADB_PAIRING_CODE
 
 | 파일 | 내용 |
 |---|---|
-| `report.json` | 원본 데이터. 테스트별 `id`, `suite`, `mode`, `expected`, `actual`, `status`(passed/failed/not_run/skipped), `failure_reason`, `failure_kind`, `duration_s`, `screenshots`, `logs`, `metrics`; 실행 단위 `commit.sha/dirty/branch`, `environment`(호스트·기기·AICore·AI 지원 상태), `verdict`, `exitCode`, `counts`, `countsByMode`, 산출물 SHA-256 |
+| `report.json` | 원본 데이터. 테스트별 `id`, `suite`, `mode`, `expected`, `actual`, `status`(passed/failed/not_run/skipped), `failure_reason`, `failure_kind`, `duration_s`, `screenshots`, `logs`, `metrics`; 실행 단위 `commit.sha/dirty/branch`, `environment`(호스트·기기·AICore·AI 지원 상태·`git describe`·변경 파일 수·APK SHA-256), `verdict`, `exitCode`, `counts`, `countsByMode`, 산출물 SHA-256 |
 | `report.junit.xml` | not_run은 `error`, skipped는 `skipped`로 표기 |
 | `report.html` | 사람이 보는 표 |
 | `REVIEW.md` | ChatGPT 등 독립 검토자용 사실 요약: 통과가 아닌 항목, AI 모드별 결과, 산출물 해시와 검토 체크리스트 |
-| `logs/`, `screenshots/` | 테스트별 계측 원문, 필터링한 Logcat, 스크린샷, Gradle/에뮬레이터/Appium 로그 |
+| `logs/`, `screenshots/`, `ios/` | 테스트별 계측 원문, 필터링한 Logcat, 스크린샷, Gradle/에뮬레이터/Appium 로그, 복사된 iOS 증빙 |
 
 검토 요청 시 결과 폴더를 압축해 `REVIEW.md`와 `report.json`을 함께 전달하면 됩니다.
 

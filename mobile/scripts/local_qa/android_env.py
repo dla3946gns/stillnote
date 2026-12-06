@@ -139,10 +139,19 @@ def check_acceleration(sdk: Sdk) -> Check:
     return Check('Hardware virtualization', ok, detail, '' if ok else fix, needs_admin=not ok)
 
 
-def list_avds(sdk: Sdk) -> list[str]:
+def avd_home(qa_home: Path) -> Path:
+    """AVDs created by the automation live here, never in the owner's ~/.android/avd."""
+    return qa_home / 'avd'
+
+
+def avd_env(home: Path | None) -> dict | None:
+    return {'ANDROID_AVD_HOME': str(home)} if home else None
+
+
+def list_avds(sdk: Sdk, home: Path | None = None) -> list[str]:
     if not sdk.emulator:
         return []
-    result = proc.run([sdk.emulator, '-list-avds'], timeout=60)
+    result = proc.run([sdk.emulator, '-list-avds'], timeout=60, env=avd_env(home))
     return [line.strip() for line in result.output.splitlines()
             if line.strip() and not line.startswith(('INFO', 'WARNING', 'ERROR', '|'))]
 
@@ -164,18 +173,23 @@ def doctor(mobile_dir: Path, qa_home: Path) -> list[Check]:
     image = system_image()
     checks.append(Check('Emulator system image', sdk.has_system_image(image), image,
                         f'sdkmanager "{image}"', optional=True))
-    avds = list_avds(sdk) if sdk.emulator else []
+    avds = list_avds(sdk, avd_home(qa_home)) if sdk.emulator else []
     checks.append(Check('QA AVD', QA_AVD_NAME in avds,
-                        f'{QA_AVD_NAME} {"present" if QA_AVD_NAME in avds else "absent"}; existing AVDs: {len(avds)}',
-                        'run-qa.ps1 -Target Emulator creates it on first use (existing AVDs are never modified)',
+                        f'{QA_AVD_NAME} {"present" if QA_AVD_NAME in avds else "absent"} in .qa-local/avd',
+                        'run-qa.ps1 -Target Emulator creates it on first use in .qa-local/avd; '
+                        'your own AVDs in ~/.android/avd are never listed, used or modified',
                         optional=True))
     checks.append(check_acceleration(sdk))
     appium = appium_command(qa_home)
     checks.append(Check('Appium', bool(appium), appium or 'not installed in .qa-local/appium',
                         'setup-qa.ps1 -Install', optional=True))
-    uia2 = (qa_home / 'appium-home' / 'node_modules' / 'appium-uiautomator2-driver').is_dir()
-    checks.append(Check('Appium UiAutomator2 driver', uia2, 'installed' if uia2 else 'missing',
-                        'setup-qa.ps1 -Install', optional=True))
+    from . import setup  # local import: setup imports this module
+    installed = setup.installed_driver_version(qa_home)
+    pin, source = setup.driver_pin(qa_home)
+    driver_ok = bool(installed) and (pin is None or installed == pin) and source == 'versions.json'
+    detail = f'installed={installed or "missing"} pin={pin or "none"} ({source})'
+    checks.append(Check('Appium UiAutomator2 driver', driver_ok, detail,
+                        'setup-qa.ps1 -Install; pin the version in local_qa/appium/versions.json', optional=True))
     try:
         import appium  # noqa: F401
         client = True

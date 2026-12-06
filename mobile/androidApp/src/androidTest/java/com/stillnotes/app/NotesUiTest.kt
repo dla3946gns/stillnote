@@ -72,6 +72,11 @@ class NotesUiTest {
 
     @Before
     fun startClean() {
+        // Never wipe real notes: on a physical device only the isolated QA build (.qa) may be cleared.
+        val packageName = targetContext().packageName
+        check(packageName != PRODUCTION_PACKAGE || isEmulator()) {
+            "Refusing to delete notes of $packageName on a physical device; build with -PstillnoteQaBuild=true"
+        }
         val directory = targetContext().filesDir
         check(File(directory, "stillnote-notes.json").let { !it.exists() || it.delete() })
         check(File(directory, "stillnote-notes.json.tmp").let { !it.exists() || it.delete() })
@@ -81,6 +86,10 @@ class NotesUiTest {
 
 
     private fun targetContext(): Context = InstrumentationRegistry.getInstrumentation().targetContext
+
+    private fun isEmulator(): Boolean =
+        Build.HARDWARE == "ranchu" || Build.HARDWARE == "goldfish" ||
+            Build.FINGERPRINT.startsWith("generic") || Build.PRODUCT.startsWith("sdk_")
 
     private fun isKeyboardVisible(): Boolean {
         var visible = false
@@ -189,6 +198,8 @@ class NotesUiTest {
      * of the instrumented APK and across the light/dark test phases.
      */
     private fun captureStoreListing(name: String) {
+        // run-qa.ps1 -Target Device passes sharedMediaCapture=false: nothing is written to the owner's gallery.
+        if (InstrumentationRegistry.getArguments().getString("sharedMediaCapture") == "false") return
         val night = (targetContext().resources.configuration.uiMode
             and Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES
         val filename = name + (if (night) "-dark.png" else "-light.png")
@@ -710,5 +721,9 @@ class NotesUiTest {
         output.outputStream().use { stream ->
             assertTrue(screenshot.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, stream))
         }
+    }
+
+    private companion object {
+        const val PRODUCTION_PACKAGE = "com.stillnotes.app"
     }
 }

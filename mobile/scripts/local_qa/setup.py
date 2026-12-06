@@ -6,6 +6,7 @@ drivers) are reported with instructions and never attempted.
 """
 from __future__ import annotations
 
+import json
 import os
 import shutil
 import tempfile
@@ -17,7 +18,41 @@ from . import android_env, proc
 
 # Google's "Command line tools only" package. Override with --cmdline-tools-url when a newer one is published.
 CMDLINE_TOOLS_URL = 'https://dl.google.com/android/repository/commandlinetools-win-13114758_latest.zip'
-APPIUM_VERSION = '4.0.2'   # same pin as PR #52's iOS device tools
+VERSIONS_FILE = Path(__file__).resolve().parent / 'appium' / 'versions.json'
+DRIVER_PACKAGE = 'appium-uiautomator2-driver'
+
+
+def pinned_versions(versions_file: Path = VERSIONS_FILE) -> dict:
+    return json.loads(versions_file.read_text(encoding='utf-8'))
+
+
+APPIUM_VERSION = pinned_versions()['appium']   # same pin as PR #52's iOS device tools
+
+
+def lock_file(qa_home: Path) -> Path:
+    return qa_home / 'appium-lock.json'
+
+
+def driver_pin(qa_home: Path, versions_file: Path = VERSIONS_FILE) -> tuple[str | None, str]:
+    """(version, source): repository pin first, else the version recorded on first install."""
+    pinned = pinned_versions(versions_file).get(DRIVER_PACKAGE)
+    if pinned:
+        return pinned, 'versions.json'
+    lock = lock_file(qa_home)
+    if lock.is_file():
+        return json.loads(lock.read_text(encoding='utf-8')).get(DRIVER_PACKAGE), 'local lock'
+    return None, 'unpinned'
+
+
+def installed_driver_version(qa_home: Path) -> str | None:
+    package = qa_home / 'appium-home' / 'node_modules' / DRIVER_PACKAGE / 'package.json'
+    if not package.is_file():
+        return None
+    return json.loads(package.read_text(encoding='utf-8')).get('version')
+
+
+def driver_install_command(appium: str, version: str | None) -> list[str]:
+    return [appium, 'driver', 'install', f'uiautomator2@{version}' if version else 'uiautomator2']
 
 
 def default_sdk_root() -> Path:
@@ -131,12 +166,22 @@ def install_appium(qa_home: Path, log: Path, env: dict) -> list[str]:
         actions.append('reused Appium')
     appium = android_env.appium_command(qa_home)
     home = qa_home / 'appium-home'
-    if not (home / 'node_modules' / 'appium-uiautomator2-driver').is_dir():
-        result = proc.run([appium, 'driver', 'install', 'uiautomator2'], timeout=1800, log=log,
+    version, source = driver_pin(qa_home)
+    installed = installed_driver_version(qa_home)
+    if installed and (version is None or installed == version):
+        actions.append(f'reused UiAutomator2 driver {installed}')
+    else:
+        if installed:
+            raise RuntimeError(f'UiAutomator2 driver {installed} is installed but {source} pins {version}; '
+                               'remove .qa-local/appium-home to reinstall')
+        result = proc.run(driver_install_command(appium, version), timeout=1800, log=log,
                           env={**env, 'APPIUM_HOME': str(home)})
         if not result.ok:
             raise RuntimeError(f'appium driver install uiautomator2 failed; see {log}')
-        actions.append('installed Appium UiAutomator2 driver')
-    else:
-        actions.append('reused UiAutomator2 driver')
+        installed = installed_driver_version(qa_home)
+        actions.append(f'installed UiAutomator2 driver {installed} ({source})')
+    if source == 'unpinned' and installed:
+        lock_file(qa_home).write_text(json.dumps({DRIVER_PACKAGE: installed}), encoding='utf-8')
+        actions.append(f'recorded UiAutomator2 {installed} in .qa-local/appium-lock.json — '
+                       'copy it into mobile/scripts/local_qa/appium/versions.json to pin it for everyone')
     return actions

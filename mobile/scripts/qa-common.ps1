@@ -89,9 +89,17 @@ function Install-QaWinget {
 
 function Initialize-QaVenv {
     param([string]$BasePython)
+    $ErrorActionPreference = 'Continue'
+    $venv = Join-Path $script:QaHome 'venv'
+    if ((Test-Path $script:QaVenvPython) -and -not (Test-QaPythonVersion $script:QaVenvPython)) {
+        # Our own venv only (.qa-local): rebuilt when its Python is missing, broken or older than 3.10.
+        Write-Host '.qa-local\venv has an unusable Python; recreating it.'
+        & $BasePython -m venv --clear $venv | Out-Host
+        if ($LASTEXITCODE -ne 0) { throw 'Could not recreate .qa-local\venv' }
+    }
     if (-not (Test-Path $script:QaVenvPython)) {
         New-Item -ItemType Directory -Force $script:QaHome | Out-Null
-        & $BasePython -m venv (Join-Path $script:QaHome 'venv') | Out-Host
+        & $BasePython -m venv $venv | Out-Host
         if ($LASTEXITCODE -ne 0) { throw 'Could not create .qa-local\venv' }
     }
     $requirements = Join-Path $script:QaScripts 'local_qa\requirements.txt'
@@ -102,7 +110,10 @@ function Initialize-QaVenv {
 
 function Get-QaRunnerPython {
     param([string]$Fallback)
-    if (Test-Path $script:QaVenvPython) { return $script:QaVenvPython }
+    if ((Test-Path $script:QaVenvPython) -and (Test-QaPythonVersion $script:QaVenvPython)) { return $script:QaVenvPython }
+    if (Test-Path $script:QaVenvPython) {
+        Write-Host 'Warning: .qa-local\venv Python is unusable; using system Python. Run setup-qa.ps1 -Install to rebuild it.'
+    }
     return $Fallback
 }
 
@@ -110,16 +121,21 @@ function Invoke-QaPython {
     param([string]$Python, [string[]]$Arguments)
     $previousPath = $env:PYTHONPATH
     $previousUtf8 = $env:PYTHONUTF8
+    # Windows PowerShell 5.1 turns native stderr into terminating errors under 'Stop'. Python's stderr
+    # is left unredirected (straight to the console) and only the process exit code is used.
+    $ErrorActionPreference = 'Continue'
+    $code = [int]$QaExit.Internal
     try {
         $env:PYTHONPATH = $script:QaScripts
         $env:PYTHONUTF8 = '1'
-        # Out-Host keeps Python's output out of this function's return value (the exit code).
+        # Out-Host keeps Python's stdout out of this function's return value (the exit code).
         & $Python -m local_qa.cli @Arguments | Out-Host
-        return $LASTEXITCODE
+        if ($null -ne $LASTEXITCODE) { $code = [int]$LASTEXITCODE }
     } finally {
         $env:PYTHONPATH = $previousPath
         $env:PYTHONUTF8 = $previousUtf8
     }
+    return $code
 }
 
 # Pure mapping from run-qa.ps1 parameters to the Python CLI; covered by Invoke-QaSelfTest.
@@ -132,7 +148,7 @@ function ConvertTo-QaRunArguments {
         TestTimeoutSec = '--test-timeout'; BootTimeoutSec = '--boot-timeout'
     }
     $switches = @{
-        AllowModelDownload = '--allow-model-download'; Headless = '--headless'; KeepEmulator = '--keep-emulator'
+        AllowModelDownload = '--allow-model-download'; AllowQaAppReplace = '--allow-qa-app-replace'; Headless = '--headless'; KeepEmulator = '--keep-emulator'
         KeepApps = '--keep-apps'; SkipBuild = '--skip-build'; SkipAppium = '--skip-appium'; Strict = '--strict'
     }
     foreach ($key in ($values.Keys | Sort-Object)) {
@@ -156,6 +172,8 @@ function Invoke-QaSelfTest {
     }
     $mapped = ConvertTo-QaRunArguments @{ Target = 'Device'; Suite = 'AI'; AllowModelDownload = [switch]$true; Serial = 'R5' }
     Assert-Qa (($mapped -join ' ') -eq 'run --serial R5 --suite AI --target Device --allow-model-download') "Argument mapping: $($mapped -join ' ')"
+    $replace = ConvertTo-QaRunArguments @{ Target = 'Device'; AllowQaAppReplace = [switch]$true }
+    Assert-Qa (($replace -join ' ') -eq 'run --target Device --allow-qa-app-replace') 'AllowQaAppReplace mapping'
     $unset = ConvertTo-QaRunArguments @{ Suite = 'Unit'; Strict = [switch]$false }
     Assert-Qa (($unset -join ' ') -eq 'run --suite Unit') 'False switches are omitted'
     Assert-Qa ($QaExit.Device -eq 4 -and $QaExit.Build -eq 5 -and $QaExit.Timeout -eq 6) 'Exit code table matches Python ExitCode'
@@ -164,6 +182,8 @@ function Invoke-QaSelfTest {
         Write-Host '[FAIL] Python not found; Python self-tests NOT RUN'
         return $QaExit.Environment
     }
+    $usage = Invoke-QaPython (Get-QaRunnerPython $python) @('run', '--target', 'Nowhere')
+    Assert-Qa (($usage -is [int]) -and $usage -eq $QaExit.Usage) "Exit code passes through as a single int ($usage)"
     $code = Invoke-QaPython (Get-QaRunnerPython $python) @('selftest', '--quiet')
     Assert-Qa ($code -eq 0) "Python automation self-tests (exit $code)"
     if ($script:QaSelfFailures -gt 0) { return $QaExit.TestFailure }

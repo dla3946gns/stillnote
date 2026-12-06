@@ -28,6 +28,37 @@ class DeviceError(RuntimeError):
     pass
 
 
+class UnsafeArguments(ValueError):
+    pass
+
+
+# Output of these commands can contain other apps' or the owner's data: never copy it into adb.log.
+_PRIVATE_OUTPUT = ('logcat', 'dumpsys', 'content', 'ime list', 'pm list packages', 'pm list instrumentation')
+
+
+def is_private(args: tuple[str, ...]) -> bool:
+    text = ' '.join(args[1:] if args and args[0] == 'shell' else args)
+    return any(text.startswith(prefix) for prefix in _PRIVATE_OUTPUT)
+
+
+_FOCUS = re.compile(r'(?:mCurrentFocus|mFocusedApp|topResumedActivity|mResumedActivity)=\S*\{[^}]*?\s'
+                    r'([A-Za-z][\w.]*)/[\w.$]+')
+_INSTRUMENTATION = re.compile(r'^instrumentation:(\S+)\s+\(target=([^)]+)\)', re.MULTILINE)
+
+
+def parse_foreground(text: str) -> str | None:
+    match = _FOCUS.search(text)
+    return match.group(1) if match else None
+
+
+def parse_instrumentations(text: str) -> dict[str, str]:
+    return dict(_INSTRUMENTATION.findall(text))
+
+
+def is_wireless(serial: str | None) -> bool:
+    return bool(serial) and (':' in serial or '._adb-tls-connect.' in serial)
+
+
 def require_mutable(package: str) -> str:
     if package not in MUTABLE_PACKAGES:
         raise UnsafePackage(f'Refusing to modify {package}: only isolated QA packages may be changed')
@@ -65,14 +96,17 @@ def serial_fingerprint(serial: str) -> str:
 class Adb:
     def __init__(self, executable: str, serial: str | None = None, log: Path | None = None):
         self.executable, self.serial, self.log = executable, serial, log
+        self._verified_runners: set[str] = set()
+        proc.register_sensitive(serial, 'device')
 
     def _base(self) -> list[str]:
         return [self.executable] + (['-s', self.serial] if self.serial else [])
 
     def run(self, *args: str, timeout: float = 60, check: bool = True) -> proc.Completed:
-        result = proc.run(self._base() + list(args), timeout=timeout, log=self.log)
+        result = proc.run(self._base() + list(args), timeout=timeout, log=self.log, log_output=not is_private(args))
         if check and not result.ok:
-            raise DeviceError(f'adb {" ".join(args[:3])} failed ({result.returncode}): {result.output.strip()[-300:]}')
+            raise DeviceError(f'adb {" ".join(args[:3])} failed ({result.returncode}): '
+                              f'{proc.redact(result.output.strip()[-300:])}')
         return result
 
     def shell(self, command: str, timeout: float = 60, check: bool = True) -> str:
@@ -80,14 +114,20 @@ class Adb:
 
     # ------------------------------------------------------------------ discovery
     def devices(self) -> list[Device]:
-        return parse_devices(proc.run([self.executable, 'devices', '-l'], timeout=30, log=self.log).output)
+        devices = parse_devices(proc.run([self.executable, 'devices', '-l'], timeout=30, log=self.log).output)
+        for device in devices:
+            proc.register_sensitive(device.serial, 'device')
+        return devices
 
     def connect(self, address: str) -> None:
+        proc.register_sensitive(address, 'adb-address')
         output = proc.run([self.executable, 'connect', address], timeout=30, log=self.log).output
         if 'connected' not in output or 'cannot' in output or 'failed' in output:
-            raise DeviceError(f'Wireless ADB connect failed: {output.strip()}')
+            raise DeviceError(f'Wireless ADB connect failed: {proc.redact(output.strip())}')
 
     def pair(self, address: str, code: str) -> None:
+        proc.register_sensitive(address, 'adb-address')
+        proc.register_sensitive(code, 'pairing-code')
         output = proc.run([self.executable, 'pair', address], timeout=60, input_text=code + '\n').output
         if 'Successfully paired' not in output:
             raise DeviceError('Wireless ADB pairing failed (check the pairing code and port)')
@@ -104,6 +144,7 @@ class Adb:
         }
         result = {key: self.prop(value) for key, value in props.items()}
         result['device'] = serial_fingerprint(self.serial or '')
+        result['connection'] = 'wireless' if is_wireless(self.serial) else 'usb-or-emulator'
         result['emulator'] = str(bool(self.serial and self.serial.startswith('emulator-')))
         result['aicore'] = self.package_version('com.google.android.aicore') or 'absent'
         result['productionAppInstalled'] = str(self.is_installed(PRODUCTION_PACKAGE))
@@ -129,18 +170,39 @@ class Adb:
         return match.group(1) if match else None
 
     def install(self, apk: Path, package: str) -> None:
+        """Callers must have verified the APK's real package (apk.verify) first."""
         require_mutable(package)
         self.run('install', '-r', '-t', str(apk), timeout=300)
+        self._verified_runners.clear()
 
     def uninstall(self, package: str) -> None:
         require_mutable(package)
         self.run('uninstall', package, timeout=120, check=False)
 
-    def instrument(self, runner: str, args: dict[str, str], timeout: float) -> str:
+    def verify_runner(self, runner: str) -> str:
+        """Check on the device that the runner exists and instruments an isolated QA package."""
         package = runner.split('/', 1)[0]
         require_mutable(package)
+        if runner in self._verified_runners:
+            return package
+        targets = parse_instrumentations(self.shell('pm list instrumentation', timeout=30, check=False))
+        target = targets.get(runner)
+        if target is None:
+            raise DeviceError(f'Instrumentation {runner} is not installed')
+        if target == PRODUCTION_PACKAGE or target not in MUTABLE_PACKAGES:
+            raise UnsafePackage(f'{runner} targets {target}; only isolated QA packages may be instrumented')
+        self._verified_runners.add(runner)
+        return target
+
+    def instrument(self, runner: str, args: dict[str, str], timeout: float) -> proc.Completed:
+        if args.get('offline') == 'true' and 'allowModelDownload' in args:
+            raise UnsafeArguments('allowModelDownload must never be combined with offline=true')
+        for key, value in args.items():
+            if not re.fullmatch(r'[\w.#,:-]+', key + value):
+                raise UnsafeArguments(f'Unsafe instrumentation argument {key}={value}')
+        self.verify_runner(runner)
         command = 'am instrument -r -w ' + ' '.join(f'-e {k} {v}' for k, v in args.items()) + f' {runner}'
-        return self.run('shell', command, timeout=timeout, check=False).output
+        return self.run('shell', command, timeout=timeout, check=False)
 
     # ------------------------------------------------------------------ evidence
     def device_time(self) -> str:
@@ -151,8 +213,17 @@ class Adb:
         args = ['logcat', '-d', '-v', 'threadtime'] + (['-T', f"'{since}'"] if since else [])
         raw = self.run(*args, timeout=120, check=False).output
         destination.parent.mkdir(parents=True, exist_ok=True)
-        destination.write_text(parsers.filter_logcat(raw, LOG_PACKAGES, LOG_TAGS), encoding='utf-8')
+        filtered = parsers.filter_logcat(raw, LOG_PACKAGES, LOG_TAGS)
+        destination.write_text(proc.redact(filtered), encoding='utf-8')
         return destination
+
+    def keyguard_showing(self) -> bool:
+        text = self.shell('dumpsys window', timeout=30, check=False)
+        return bool(re.search(r'(isKeyguardShowing|mShowingLockscreen|mDreamingLockscreen|KeyguardShowing)=true',
+                              text))
+
+    def foreground_package(self) -> str | None:
+        return parse_foreground(self.shell('dumpsys window', timeout=30, check=False))
 
     def screenshot(self, destination: Path) -> Path:
         destination.parent.mkdir(parents=True, exist_ok=True)
@@ -172,9 +243,17 @@ class Adb:
         return self.run('pull', remote + '/.', str(destination), timeout=120, check=False).ok
 
     # ------------------------------------------------------------------ device state (always restored)
+    def _setting(self, namespace: str, key: str) -> str:
+        return self.shell(f'settings get {namespace} {key}', timeout=20, check=False).strip()
+
     def airplane_mode(self) -> bool | None:
-        value = self.shell('settings get global airplane_mode_on', timeout=20, check=False).strip()
-        return {'1': True, '0': False}.get(value)
+        return {'1': True, '0': False}.get(self._setting('global', 'airplane_mode_on'))
+
+    def wifi_enabled(self) -> bool | None:
+        return {'1': True, '2': True, '0': False}.get(self._setting('global', 'wifi_on'))
+
+    def mobile_data_enabled(self) -> bool | None:
+        return {'1': True, '0': False}.get(self._setting('global', 'mobile_data'))
 
     def set_airplane_mode(self, enabled: bool) -> None:
         state = 'enable' if enabled else 'disable'
@@ -183,6 +262,20 @@ class Adb:
         if self.airplane_mode() is not enabled:
             raise DeviceError(f'Could not {state} airplane mode (Android 11+ needed for adb control)')
 
+    def set_wifi(self, enabled: bool) -> None:
+        self.shell(f'svc wifi {"enable" if enabled else "disable"}', timeout=30)
+
+    def set_mobile_data(self, enabled: bool) -> None:
+        self.shell(f'svc data {"enable" if enabled else "disable"}', timeout=30)
+
+    def network_reachable(self) -> bool:
+        """True if the device can reach the internet by IP or DNS (airplane mode may keep Wi-Fi on)."""
+        for target in ('8.8.8.8', 'connectivitycheck.gstatic.com'):
+            output = self.shell(f'ping -c 1 -W 3 {target} >/dev/null 2>&1; echo rc=$?', timeout=30, check=False)
+            if 'rc=0' in output:
+                return True
+        return False
+
     def night_mode(self) -> str:
         return self.shell('cmd uimode night', timeout=20, check=False).strip()
 
@@ -190,6 +283,15 @@ class Adb:
         self.shell(f'cmd uimode night {"yes" if dark else "no"}', timeout=20)
 
     def restore_night_mode(self, reported: str) -> None:
-        """Restore from `cmd uimode night` output such as "Night mode: auto"."""
-        value = reported.rsplit(':', 1)[-1].strip().lower()
-        self.shell(f'cmd uimode night {value if value in ("yes", "no", "auto") else "no"}', timeout=20)
+        """Restore from `cmd uimode night` output such as "Night mode: auto" and verify it stuck."""
+        value = night_value(reported)
+        if value is None:
+            raise DeviceError(f'Unknown original night mode {reported!r}; left as is')
+        self.shell(f'cmd uimode night {value}', timeout=20)
+        if night_value(self.night_mode()) != value:
+            raise DeviceError(f'Night mode did not return to {value}')
+
+
+def night_value(reported: str) -> str | None:
+    value = reported.rsplit(':', 1)[-1].strip().lower()
+    return value if value in ('yes', 'no', 'auto', 'custom') else None

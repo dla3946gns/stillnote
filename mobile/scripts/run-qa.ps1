@@ -24,6 +24,7 @@ param(
     [string]$Connect,
     [string]$Pair,
     [switch]$AllowModelDownload,
+    [switch]$AllowQaAppReplace,
     [switch]$Headless,
     [switch]$KeepEmulator,
     [switch]$KeepApps,

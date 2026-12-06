@@ -1,10 +1,14 @@
 """Create (only if absent), start, wait for and stop the dedicated QA emulator.
 
-Existing AVDs and their user data are never modified or deleted. Only an emulator process started
-by this module is stopped at the end.
+The QA AVD lives in its own AVD home (`.qa-local/avd`, via ANDROID_AVD_HOME), so the owner's AVDs in
+~/.android/avd are never listed, reused, modified or deleted. An AVD is reused only when it carries the
+ownership marker written at creation and its files sit inside that home. Only an emulator process
+started by this module is stopped at the end.
 """
 from __future__ import annotations
 
+import datetime as dt
+import json
 import socket
 import subprocess
 import time
@@ -12,7 +16,10 @@ from pathlib import Path
 
 from . import proc
 from .adb import Adb
-from .android_env import QA_AVD_NAME, Sdk, list_avds, system_image
+from .android_env import QA_AVD_NAME, Sdk, avd_env, list_avds, system_image
+
+OWNER = 'ajnotes-local-qa'
+MARKER = 'ajnotes-qa-owner.json'
 
 
 class EmulatorError(RuntimeError):
@@ -32,11 +39,38 @@ def _free(port: int) -> bool:
         return sock.connect_ex(('127.0.0.1', port)) != 0
 
 
-def ensure_avd(sdk: Sdk, name: str = QA_AVD_NAME, image: str | None = None, log: Path | None = None,
+def avd_dir(home: Path, name: str = QA_AVD_NAME) -> Path:
+    return home / f'{name}.avd'
+
+
+def check_ownership(home: Path, name: str = QA_AVD_NAME) -> None:
+    """Raise unless the AVD in `home` was created by this automation and points inside `home`."""
+    directory = avd_dir(home, name)
+    marker = directory / MARKER
+    if not marker.is_file():
+        raise EmulatorError(f'{directory} exists but has no {MARKER}; refusing to reuse an AVD this '
+                            'automation did not create. Move it away or choose another QA home.')
+    data = json.loads(marker.read_text(encoding='utf-8'))
+    if data.get('owner') != OWNER or data.get('name') != name:
+        raise EmulatorError(f'{marker} does not belong to {OWNER}/{name}')
+    ini = home / f'{name}.ini'
+    if ini.is_file():
+        for line in ini.read_text(encoding='utf-8', errors='replace').splitlines():
+            if line.startswith('path='):
+                target = Path(line.split('=', 1)[1].strip()).resolve()
+                if target != directory.resolve():
+                    raise EmulatorError(f'{ini} points outside the QA AVD home ({target})')
+
+
+def ensure_avd(sdk: Sdk, home: Path, name: str = QA_AVD_NAME, image: str | None = None, log: Path | None = None,
                device_profile: str = 'pixel_6') -> str:
-    """Return the AVD name; create it only if it does not exist. Never uses --force."""
+    """Return 'reused' or 'created'. Never uses --force and never touches other AVD homes."""
     image = image or system_image()
-    if name in list_avds(sdk):
+    home.mkdir(parents=True, exist_ok=True)
+    if avd_dir(home, name).exists() or (home / f'{name}.ini').exists():
+        check_ownership(home, name)
+        if name not in list_avds(sdk, home):
+            raise EmulatorError(f'QA AVD files exist but the emulator does not list {name}')
         return 'reused'
     if not sdk.avdmanager:
         raise EmulatorError('avdmanager not found; run setup-qa.ps1 -Install')
@@ -44,9 +78,16 @@ def ensure_avd(sdk: Sdk, name: str = QA_AVD_NAME, image: str | None = None, log:
         raise EmulatorError(f'System image missing: {image}. Run setup-qa.ps1 -Install '
                             f'(or sdkmanager "{image}") — it is not downloaded implicitly.')
     result = proc.run([sdk.avdmanager, 'create', 'avd', '--name', name, '--package', image,
-                       '--device', device_profile], timeout=300, log=log, input_text='no\n')
-    if not result.ok or name not in list_avds(sdk):
+                       '--device', device_profile, '--path', str(avd_dir(home, name))],
+                      timeout=300, log=log, input_text='no\n', env=avd_env(home))
+    if not result.ok or not avd_dir(home, name).is_dir():
         raise EmulatorError(f'AVD creation failed: {result.output.strip()[-300:]}')
+    (avd_dir(home, name) / MARKER).write_text(json.dumps({
+        'owner': OWNER, 'name': name, 'image': image,
+        'created': dt.datetime.now(dt.timezone.utc).isoformat(timespec='seconds'),
+    }), encoding='utf-8')
+    if name not in list_avds(sdk, home):
+        raise EmulatorError(f'AVD {name} was created but is not listed in {home}')
     return 'created'
 
 
@@ -65,17 +106,18 @@ class RunningEmulator:
             self.process.wait(timeout=30)
 
 
-def start(sdk: Sdk, adb_exe: str, *, name: str = QA_AVD_NAME, headless: bool, log: Path,
+def start(sdk: Sdk, adb_exe: str, *, home: Path, name: str = QA_AVD_NAME, headless: bool, log: Path,
           boot_timeout: float) -> tuple[RunningEmulator, Adb]:
     if not sdk.emulator:
         raise EmulatorError('Android Emulator not installed')
+    check_ownership(home, name)
     port = free_port_pair()
     serial = f'emulator-{port}'
     command = [sdk.emulator, '-avd', name, '-port', str(port), '-no-snapshot-save', '-no-boot-anim',
                '-no-audio', '-gpu', 'swiftshader_indirect', '-netdelay', 'none', '-netspeed', 'full']
     if headless:
         command.append('-no-window')
-    process = proc.start_background(command, log)
+    process = proc.start_background(command, log, env=avd_env(home))
     emulator = RunningEmulator(process, serial)
     adb = Adb(adb_exe, serial, log)
     try:
@@ -96,7 +138,9 @@ def start(sdk: Sdk, adb_exe: str, *, name: str = QA_AVD_NAME, headless: bool, lo
 
 
 def prepare_for_ui_tests(adb: Adb) -> str:
-    """Port of run-emulator-ui-tests.sh: suppress crash dialogs, unlock, select a real IME."""
+    """Port of run-emulator-ui-tests.sh: suppress crash dialogs, unlock, select a real IME. Emulator only."""
+    if not (adb.serial or '').startswith('emulator-'):
+        raise EmulatorError('prepare_for_ui_tests changes global settings and is only allowed on the QA emulator')
     adb.shell('settings put global hide_error_dialogs 1')
     adb.shell('input keyevent KEYCODE_WAKEUP')
     adb.shell('wm dismiss-keyguard', check=False)

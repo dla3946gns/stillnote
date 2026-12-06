@@ -90,3 +90,57 @@ MANUAL_AI_CHECKS = {
 
 def expected_for(method: str) -> str:
     return EXPECTED.get(method, '계측 테스트 통과')
+
+
+# Every @Test method expected in each instrumented class (checked against the Kotlin sources by a
+# unit test). A listing that lacks one of these means the test APK is stale or the run is incomplete.
+CLASS_TESTS = {
+    UI_CLASS: [
+        'explicitSaveSurvivesClosingAndReopeningTheActivity',
+        'koreanCompositionEmojiAndMultilineBodySurviveActivityRestart',
+        'bodyUndoAndRedoAreSavedAndDiscardDoesNotResurrectEdits',
+        'titleLimitStillLetsUsersShortenAnExistingLongTitle',
+        'cancelExistingEditAndDiscardNewDraftDoNotChangeSavedNotes',
+        'unsavedNavigationOffersContinueEditingSaveAndDiscard',
+        'titleAndBodySearchFilterRealSavedNotes',
+        'pinFilterKeepsOnlyPinnedNotes',
+        'deletionRequiresConfirmationAndUndoRestoresTheNote',
+        'searchAndEditorRemainUsableWithTheKeyboardOpen',
+        'repeatedTabTransitionsRecordProcessMemory',
+        'privacyPolicyIsReadableOfflineFromSettings',
+        'weeklyTasksConvertSelectAndPreserveSourceNotes',
+        'storeListingScreenshotsUseOnlySyntheticSampleNotes',
+        'appRendersCorrectBackgroundInCurrentLightOrDarkMode',
+    ],
+    DOC_CLASS: [
+        'backupDocumentRoundTripsUnicodeAndPinnedNotes',
+        'importingSameDocumentTwiceNeverOverwritesAnExistingNote',
+        'damagedUtf8CannotBeUsedToImportOrOverwriteNotes',
+        'invalidJsonDocumentDoesNotAlterExistingNotes',
+        'providerMissingDocumentDoesNotDeleteCommittedLocalData',
+    ],
+    SIM_CLASS: [
+        'koreanProofreadingSuggestionIsAccepted',
+        'numbersUrlsEmojiAndNamesMustBePreserved',
+        'summaryWithUnsupportedFactsIsRejected',
+        'emptyOversizedAndAnsweringResponsesAreRejected',
+        'approvalIsExplicitAndUndoRestoresTheOriginal',
+        'lateDuplicateAndStaleResponsesCannotChangeTheDraft',
+        'unsupportedOrUnpreparedDeviceFailsSafely',
+    ],
+    GUARD_CLASS: ['unsupportedExtractionDoesNotInvokeModel', 'invalidInputIsRejectedBeforeInference'],
+    PROBE_CLASS: ['reportCapabilityWithoutDownloadOrInference'],
+    REAL_CLASS: ['koreanProofreading', 'protectedTokensSurviveOrAreRejected', 'koreanSummarization',
+                 'repeatedRequestsCompleteIndependently'],
+    SMOKE_CLASS: ['koreanProofreading', 'koreanSummarization'],
+}
+
+SOURCE_FILES = {
+    UI_CLASS: 'androidApp/src/androidTest/java/com/stillnotes/app/NotesUiTest.kt',
+    DOC_CLASS: 'androidApp/src/androidTest/java/com/stillnotes/app/AndroidDocumentIoTest.kt',
+    SIM_CLASS: 'androidAiLab/src/androidTest/java/com/stillnotes/app/ailab/SimulatedAiResponseQaTest.kt',
+    GUARD_CLASS: 'androidAiLab/src/androidTest/java/com/stillnotes/app/ailab/AndroidLocalNoteAiTest.kt',
+    PROBE_CLASS: 'androidAiLab/src/androidTest/java/com/stillnotes/app/ailab/AiCapabilityProbeTest.kt',
+    REAL_CLASS: 'androidAiLab/src/androidTest/java/com/stillnotes/app/ailab/AiRealModelQaTest.kt',
+    SMOKE_CLASS: 'androidAiLab/src/androidTest/java/com/stillnotes/app/ailab/AndroidLocalNoteAiSmokeTest.kt',
+}

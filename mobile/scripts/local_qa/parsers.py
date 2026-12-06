@@ -23,23 +23,29 @@ class InstrumentedResult:
 @dataclasses.dataclass
 class InstrumentationRun:
     results: list[InstrumentedResult]
-    completed: bool          # INSTRUMENTATION_CODE seen and no process crash
+    completed: bool          # INSTRUMENTATION_CODE: -1 (Activity.RESULT_OK) seen and no crash message
     crash: str = ''
+    code: int | None = None
 
 
 # AndroidJUnitRunner status codes
 _START, _OK, _ERROR, _FAILURE, _IGNORED, _ASSUMPTION = 1, 0, -1, -2, -3, -4
+_RESULT_OK = -1
+_SEVERITY = {'passed': 0, 'skipped': 1, 'failed': 2}
 
 
 def parse_instrumentation(raw: str) -> InstrumentationRun:
-    """Parse `adb shell am instrument -r -w` output. Unknown/partial output yields completed=False."""
-    results: list[InstrumentedResult] = []
+    """Parse `adb shell am instrument -r -w` output.
+
+    A later status never downgrades an earlier one for the same test (the runner may report an
+    assumption failure followed by OK). Partial or crashed output yields completed=False.
+    """
+    results: dict[str, InstrumentedResult] = {}
     values: dict[str, str] = {}
     last_key = None
-    started: dict[str, float] = {}
-    completed = False
+    started: list[str] = []
+    code: int | None = None
     crash = ''
-    clock = 0.0
     for line in raw.splitlines():
         line = line.rstrip('\r')
         if line.startswith('INSTRUMENTATION_STATUS: '):
@@ -47,19 +53,20 @@ def parse_instrumentation(raw: str) -> InstrumentationRun:
             values[key] = value
             last_key = key
         elif line.startswith('INSTRUMENTATION_STATUS_CODE: '):
-            code = int(line.split(':', 1)[1].strip())
+            status_code = int(line.split(':', 1)[1].strip())
             cls, method = values.get('class', ''), values.get('test', '')
             name = f'{cls}#{method}'
-            clock += 1
-            if code == _START:
-                started[name] = clock
+            if status_code == _START:
+                if cls and method and name not in started:
+                    started.append(name)
             elif cls and method:
                 stack = values.get('stack', '')
                 message = stack.strip().splitlines()[0] if stack.strip() else ''
                 status = {_OK: 'passed', _ERROR: 'failed', _FAILURE: 'failed',
-                          _IGNORED: 'skipped', _ASSUMPTION: 'skipped'}.get(code, 'failed')
-                results = [r for r in results if r.full_name != name]  # assumption -> OK duplicates
-                results.append(InstrumentedResult(cls, method, status, message))
+                          _IGNORED: 'skipped', _ASSUMPTION: 'skipped'}.get(status_code, 'failed')
+                previous = results.get(name)
+                if previous is None or _SEVERITY[status] > _SEVERITY[previous.status]:
+                    results[name] = InstrumentedResult(cls, method, status, message)
             values, last_key = {}, None
         elif line.startswith('INSTRUMENTATION_RESULT: '):
             key, _, value = line[len('INSTRUMENTATION_RESULT: '):].partition('=')
@@ -67,18 +74,20 @@ def parse_instrumentation(raw: str) -> InstrumentationRun:
                 crash = value
             last_key = None
         elif line.startswith('INSTRUMENTATION_CODE: '):
-            completed = True
+            try:
+                code = int(line.split(':', 1)[1].strip())
+            except ValueError:
+                code = None
         elif line.startswith('INSTRUMENTATION_FAILED') or 'Process crashed' in line:
             crash = crash or line.strip()
         elif last_key is not None:
             values[last_key] = values.get(last_key, '') + '\n' + line
     # A test that started but never reported was interrupted by a crash/timeout.
-    finished = {r.full_name for r in results}
     for name in started:
-        if name not in finished:
+        if name not in results:
             cls, method = name.split('#', 1)
-            results.append(InstrumentedResult(cls, method, 'failed', crash or 'interrupted before completion'))
-    return InstrumentationRun(results, completed and not crash, crash)
+            results[name] = InstrumentedResult(cls, method, 'failed', crash or 'interrupted before completion')
+    return InstrumentationRun(list(results.values()), code == _RESULT_OK and not crash, crash, code)
 
 
 @dataclasses.dataclass
