@@ -88,7 +88,8 @@ def start_server(session, appium: str, env: dict) -> OwnedServer:
     port = free_port()
     base_path = '/ajnotes-' + secrets.token_hex(6)
     process = proc.start_background([appium, '--address', HOST, '--port', str(port), '--base-path', base_path],
-                                    session.logs / 'appium-server.log', env=env)
+                                    session.logs / 'appium-server.log', env=env,
+                                    log_output=session.options.target != 'Device')
     return OwnedServer(process, port, base_path)
 
 
@@ -140,7 +141,8 @@ def run(session, handle) -> None:
         driver.implicitly_wait(10)
         _flows(session, handle, driver, AppiumBy, cases)
     except Exception as error:  # session creation problems
-        not_run(proc.redact(f'Appium 세션 실패: {error}'))
+        not_run(proc.redact(f'Appium 세션 실패: {error}') if handle.is_emulator
+                else 'Appium 세션 실패 (실기기 원문 메시지 비저장)')
     finally:
         if driver is not None:
             try:
@@ -154,12 +156,20 @@ def capture_allowed(session, handle, driver, case_id: str) -> bool:
     """Screenshots and page source only with consent on phones, while unlocked and the QA app is in front."""
     if not suites.device_captures_allowed(session, handle):
         return False
-    if handle.adb.keyguard_showing():
-        session.recorder.artifact_error(f'{case_id}: screen locked; capture skipped for privacy')
+    try:
+        locked = handle.adb.keyguard_showing()
+    except Exception:
+        locked = True
+    if locked:
+        session.recorder.artifact_error(f'{case_id}: screen locked or unknown; capture skipped for privacy')
         return False
-    package = getattr(driver, 'current_package', None)
-    if package != QA_APP:
-        session.recorder.artifact_error(f'{case_id}: foreground is {package or "unknown"}; capture skipped for privacy')
+    try:
+        package = getattr(driver, 'current_package', None)
+        actual = QA_APP if handle.is_emulator else handle.adb.foreground_package()
+    except Exception:
+        package = actual = None
+    if package != QA_APP or actual != QA_APP:
+        session.recorder.artifact_error(f'{case_id}: QA app is not in foreground; capture skipped for privacy')
         return False
     return True
 
@@ -175,6 +185,26 @@ def save_screenshot(session, driver, case: TestCase, path) -> bool:
         return False
     case.screenshots.append(str(path))
     return True
+
+
+def capture_screenshot(session, handle, driver, case: TestCase, path) -> bool:
+    if not capture_allowed(session, handle, driver, case.id):
+        return False
+    if handle.is_emulator:
+        return save_screenshot(session, driver, case, path)
+    try:
+        # Keep physical-device pixels in memory until the second window check.
+        data = driver.get_screenshot_as_png()
+        if not capture_allowed(session, handle, driver, case.id):
+            return False
+        if not data:
+            raise ValueError('empty screenshot')
+        path.write_bytes(data)
+        case.screenshots.append(str(path))
+        return True
+    except Exception:
+        session.recorder.artifact_error(f'{case.id}: physical-device screenshot failed')
+        return False
 
 
 def _flows(session, handle, driver, by, cases: dict[str, TestCase]) -> None:
@@ -198,20 +228,21 @@ def _flows(session, handle, driver, by, cases: dict[str, TestCase]) -> None:
         try:
             action()
         except Exception as error:
-            if capture_allowed(session, handle, driver, case_id):
-                save_screenshot(session, driver, case, path)
+            capture_screenshot(session, handle, driver, case, path)
+            # Physical-device XML may include system UI, other apps and personal text.
+            # Keep it disabled even with screenshot consent; emulator XML is still available.
+            if handle.is_emulator and capture_allowed(session, handle, driver, case_id):
                 try:
                     source = session.logs / f'{case_id}.page-source.xml'
                     source.write_text(proc.redact(driver.page_source), encoding='utf-8')
                     case.logs.append(str(source))
                 except Exception as capture_error:
-                    session.recorder.artifact_error(f'{case_id}: page source failed: {capture_error}')
-            message = str(error).splitlines()[0] if str(error) else ''
+                    session.recorder.artifact_error(f'{case_id}: page source failed: {proc.redact(str(capture_error))}')
+            message = str(error).splitlines()[0] if str(error) and handle.is_emulator else 'UI action failed'
             case.failed(proc.redact(f'{type(error).__name__}: {message}'),
                         duration_s=round(time.monotonic() - start, 3))
             return False
-        if capture_allowed(session, handle, driver, case_id):
-            save_screenshot(session, driver, case, path)
+        capture_screenshot(session, handle, driver, case, path)
         case.passed(duration_s=round(time.monotonic() - start, 3))
         return True
 

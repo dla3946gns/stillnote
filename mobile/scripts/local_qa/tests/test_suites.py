@@ -309,7 +309,8 @@ class InstrumentedRunTests(unittest.TestCase):
                                 mode=Mode.INSTRUMENTED)[0]
         self.assertEqual(case.screenshots, [])
         self.assertEqual(self._screencaps(adb), [])
-        self.assertTrue(any('foreground is com.kakao.talk' in e for e in session.recorder.artifact_errors))
+        self.assertTrue(any('QA app is not in foreground' in e for e in session.recorder.artifact_errors))
+        self.assertNotIn('com.kakao.talk', ' '.join(session.recorder.artifact_errors))
 
     def test_qa_app_in_front_is_captured(self):
         session = make_session('Device', allow_device_screenshots=True)

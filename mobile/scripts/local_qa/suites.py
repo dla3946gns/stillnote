@@ -424,12 +424,26 @@ def safe_screenshot(session: Session, handle: DeviceHandle, case: TestCase, expe
         return False
     foreground = adb.foreground_package()
     if foreground != expected_package:
-        session.recorder.artifact_error(f'{case.id}: foreground is {foreground or "unknown"}, not {expected_package}; '
-                                        'screenshot skipped for privacy')
+        session.recorder.artifact_error(f'{case.id}: QA app is not in foreground; screenshot skipped for privacy')
         return False
-    path = adb.screenshot(session.shots / name, tag=_SAFE_ID.sub('_', f'{session.run_id}-{case.id}')[:120])
-    if not path.is_file() or path.stat().st_size == 0:
-        raise DeviceError('screenshot file missing')
+    destination = session.shots / name
+    try:
+        path = adb.screenshot(destination, tag=_SAFE_ID.sub('_', f'{session.run_id}-{case.id}')[:120])
+        if not path.is_file() or path.stat().st_size == 0:
+            raise DeviceError('screenshot file missing')
+    except Exception:
+        destination.unlink(missing_ok=True)
+        raise
+    if not handle.is_emulator:
+        # Consent does not permit retaining a capture after the window changes.
+        try:
+            still_safe = not adb.keyguard_showing() and adb.foreground_package() == expected_package
+        except Exception:
+            still_safe = False
+        if not still_safe:
+            path.unlink(missing_ok=True)
+            session.recorder.artifact_error(f'{case.id}: screen state changed; capture discarded')
+            return False
     case.screenshots.append(str(path))
     return True
 
@@ -467,10 +481,13 @@ def collect_evidence(session: Session, handle: DeviceHandle, case: TestCase, run
 
 
 def list_tests(handle: DeviceHandle, runner: str, test_class: str) -> list[str]:
-    raw = handle.adb.instrument(runner, {'class': test_class, 'log': 'true'}, timeout=180).output
-    names = [r.method for r in parsers.parse_instrumentation(raw).results if r.class_name == test_class]
+    completed = handle.adb.instrument(runner, {'class': test_class, 'log': 'true'}, timeout=180)
+    parsed = parsers.parse_instrumentation(completed.output)
+    if not completed.ok or not parsed.completed:
+        raise DeviceError(f'Test discovery did not complete for {test_class}')
+    names = [r.method for r in parsed.results if r.class_name == test_class]
     if not names:
-        raise DeviceError(f'No tests found for {test_class}; is the test APK installed? {raw.strip()[-200:]}')
+        raise DeviceError(f'No tests found for {test_class}; is the test APK installed?')
     return names
 
 
@@ -510,15 +527,18 @@ def run_class(session: Session, handle: DeviceHandle, runner: str, test_class: s
         duration = round(time.monotonic() - start, 3)
         run = parsers.parse_instrumentation(completed.output)
         result = next((r for r in run.results if r.class_name == test_class and r.method == method), None)
+        # Device assertion/crash strings can contain arbitrary user text; keep only known diagnostics.
+        crash_detail = run.crash if handle.is_emulator else ''
+        message = result.message if result is not None and handle.is_emulator else ''
         if result is None:
-            case.failed(run.crash or 'Runner reported no result for this exact class/method', duration_s=duration)
+            case.failed(crash_detail or 'Runner reported no result for this exact class/method', duration_s=duration)
         elif result.status == 'failed':
-            case.failed(result.message or 'failed', actual=result.message, duration_s=duration)
+            case.failed(message or 'instrumentation assertion failed', actual=message, duration_s=duration)
         elif not run.completed or completed.returncode != 0:
             case.failed(f'Instrumentation did not complete (code={run.code}, adb exit={completed.returncode}'
-                        f'{", " + run.crash if run.crash else ""})', duration_s=duration)
+                        f'{", " + crash_detail if crash_detail else ""})', duration_s=duration)
         elif result.status == 'skipped':
-            case.skipped(result.message or 'assumption not met')
+            case.skipped(message or 'assumption not met')
             case.duration_s = duration
         else:
             case.passed('passed on device', duration)

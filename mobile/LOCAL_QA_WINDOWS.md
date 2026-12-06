@@ -47,7 +47,7 @@ Android 플랫폼 37/37.1은 Gradle이 첫 빌드 때 받습니다. Gradle 자�
 | `run-qa.ps1 -Target iOS -Udid <UDID> -IosVersion 26.1` | PR #52 도구가 있을 때 iPhone Smoke 결과를 보고서로 변환 |
 | `run-qa.ps1 -SelfTest` / `setup-qa.ps1 -SelfTest` | 자동화 자체 검사 |
 
-주요 옵션: `-Serial`(기기 여러 대), `-Connect host:port`(무선 ADB), `-Pair host:port`(무선 페어링, 코드는 환경 변수), `-AllowModelDownload`(모델 다운로드 명시 동의), `-AllowQaAppReplace`(실기기에 이미 설치된 QA 앱의 데이터를 지워도 됨), `-AllowDeviceScreenshots`(실기기 스크린샷·Appium page source 수집 동의, 기본은 수집 안 함), `-Headless`, `-KeepEmulator`, `-KeepApps`, `-SkipBuild`(현재 커밋·깨끗한 작업 트리에서 run-qa.ps1이 빌드한 APK이고 SHA-256이 같을 때만 재사용), `-SkipAppium`, `-Strict`(건너뜀도 미완료로 처리), `-BuildTimeoutSec`, `-TestTimeoutSec`, `-BootTimeoutSec`.
+주요 옵션: `-Serial`(기기 여러 대), `-Connect host:port`(무선 ADB), `-Pair host:port`(무선 페어링, 코드는 환경 변수), `-AllowModelDownload`(모델 다운로드 명시 동의), `-AllowQaAppReplace`(실기기에 이미 설치된 QA 앱의 데이터를 지워도 됨), `-AllowDeviceScreenshots`(실기기 스크린샷 수집 동의, 기본은 수집 안 함 (실기기 page source는 항상 저장하지 않음)), `-Headless`, `-KeepEmulator`, `-KeepApps`, `-SkipBuild`(현재 커밋·깨끗한 작업 트리에서 run-qa.ps1이 빌드한 APK이고 SHA-256이 같을 때만 재사용), `-SkipAppium`, `-Strict`(건너뜀도 미완료로 처리), `-BuildTimeoutSec`, `-TestTimeoutSec`, `-BootTimeoutSec`.
 
 무선 ADB 예시(Android 11+ 개발자 옵션 → 무선 디버깅):
 
@@ -96,7 +96,7 @@ Remove-Item Env:QA_ADB_PAIRING_CODE
 - **개인정보:**
   - Logcat·`dumpsys` 원문은 `adb.log`에 남기지 않습니다. 테스트별 Logcat 파일에는 `AJNotes*`·`TestRunner` 태그와 QA 패키지의 크래시 블록만 남깁니다.
   - 기기 시리얼·무선 ADB 주소·UDID·페어링 코드·IPv4·사용자 홈 경로는 모든 로그와 보고서에서 가립니다. 에뮬레이터·Appium·Gradle 로그도 보고서 작성 전에 일괄 처리합니다.
-  - 실기기에서는 스크린샷·Appium page source·앱 내부 캡처를 기본으로 수집하지 않습니다. `-AllowDeviceScreenshots`를 준 경우에도 화면이 잠겨 있지 않고 QA 앱이 맨 앞에 있을 때만 수집합니다. 전용 에뮬레이터는 항상 수집합니다.
+  - 실기기에서는 스크린샷과 앱 내부 캡처를 기본으로 수집하지 않습니다. `-AllowDeviceScreenshots`를 준 경우에도 잠금 상태가 명확히 해제되어 있고 QA 앱이 맨 앞에 있는 경우에만 수집하며 캡처 후 다시 확인합니다. 상태가 바뀌면 캡처를 폐기합니다. 실기기 Appium page source는 동의 여부와 관계없이 저장하지 않습니다. 전용 에뮬레이터에서는 기존 증빙을 수집합니다.
   - 에뮬레이터·Appium의 백그라운드 출력은 파이프로 받아 한 줄씩 가린 뒤에만 파일에 씁니다. 강제 종료돼도 원문이 남지 않습니다. 콘솔 요약도 같은 방식으로 가립니다(IPv4·IPv6·MAC 포함).
   - 기기 내 임시 스크린샷 파일명은 실행 ID와 테스트 ID로 구분합니다.
   - 실기기에서는 `sharedMediaCapture=false`를 넘겨 공유 사진 폴더에 아무것도 쓰지 않으며, 사진 폴더를 지우지도 않습니다. Play 캡처 테스트는 에뮬레이터 전용입니다.
@@ -152,3 +152,10 @@ Windows에서는 Xcode·iOS Simulator를 실행하지 않습니다. iPhone Smoke
 - AVD 생성 전부터 잠금을 사용합니다. 강제 종료로 잠금 파일이 남으면 기록된 PID와 ADB의 실행 중인 AVD를 확인하고, 해당 실행과 에뮬레이터가 모두 종료되었음을 직접 확인한 경우에만 잠금 파일을 제거하십시오. 다른 AVD는 종료하지 마십시오.
 - 보고서 해시 생성 전 종료된 로그 스레드를 기다리고, 유지 중인 프로세스의 로그는 스냅샷을 고정합니다.
 - 44a701f의 162개 테스트 통과는 작성자 검증 결과입니다. 이후 추가한 회귀 테스트의 전체 실행, Ruff, Windows PowerShell, Gradle 및 Kotlin 컴파일, 에뮬레이터·실기기는 아직 확인되지 않았습니다.
+
+## 작업 재개 후 추가 보호
+
+- 화면 잠금 확인 실패 또는 불명확한 현재 포커스는 캡처 금지 상태로 판단합니다. 전체 화면 캡처는 명시적 동의가 있더라도 OS 오버레이 전환을 완전히 배제할 수 없습니다.
+- 실기기 Appium 서버의 원문 출력, page source, instrumentation 실패 원문은 보존하지 않습니다. 대신 구조화된 성공/실패 상태와 개인정보 없는 오류를 기록합니다.
+- 테스트 목록 조회도 정상 종료 코드와 instrumentation 완료 표시를 모두 요구합니다. 불완전하거나 형식이 잘못된 결과는 성공으로 간주하지 않습니다.
+- 최신 추가 회귀 테스트의 실제 실행 결과는 검증 보고서를 참고하십시오.

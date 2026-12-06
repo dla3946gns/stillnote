@@ -53,7 +53,12 @@ def parse_instrumentation(raw: str) -> InstrumentationRun:
             values[key] = value
             last_key = key
         elif line.startswith('INSTRUMENTATION_STATUS_CODE: '):
-            status_code = int(line.split(':', 1)[1].strip())
+            try:
+                status_code = int(line.split(':', 1)[1].strip())
+            except ValueError:
+                crash = 'Malformed instrumentation status code'
+                values, last_key = {}, None
+                continue
             cls, method = values.get('class', ''), values.get('test', '')
             name = f'{cls}#{method}'
             if status_code == _START:

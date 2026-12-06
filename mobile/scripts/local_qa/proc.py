@@ -140,13 +140,18 @@ def _write_log(log: Path, command: Sequence[str], output: str) -> None:
 _BACKGROUND = []
 
 
-def _pump(stream, log: Path, gate, frozen, errors) -> None:
+def _pump(stream, log: Path, gate, frozen, errors, log_output: bool) -> None:
     """Write redacted output; a frozen log is immutable even while its child is alive."""
     try:
         with log.open('a', encoding='utf-8') as out:
-            for line in stream:
+            if not log_output:
                 with gate:
                     if not frozen.is_set():
+                        out.write('[device child output withheld for privacy]\n')
+                        out.flush()
+            for line in stream:
+                with gate:
+                    if log_output and not frozen.is_set():
                         out.write(redact(line))
                         out.flush()
     except (OSError, ValueError) as error:
@@ -172,7 +177,8 @@ def finalize_background_logs(output: Path, timeout: float = 10) -> list[str]:
     return problems
 
 
-def start_background(command: Sequence[str], log: Path, env: dict | None = None) -> subprocess.Popen:
+def start_background(command: Sequence[str], log: Path, env: dict | None = None,
+                     *, log_output: bool = True) -> subprocess.Popen:
     """Start a long-running child (emulator, Appium). Its output never reaches the disk unredacted:
     it goes through a pipe and is masked line by line, so even a forced kill leaves no raw log."""
     log.parent.mkdir(parents=True, exist_ok=True)
@@ -185,7 +191,7 @@ def start_background(command: Sequence[str], log: Path, env: dict | None = None)
     except FileNotFoundError as error:
         raise ToolMissing(f'Program not found: {command[0]}') from error
     gate, frozen, errors = threading.Lock(), threading.Event(), []
-    pump = threading.Thread(target=_pump, args=(process.stdout, log, gate, frozen, errors), daemon=True)
+    pump = threading.Thread(target=_pump, args=(process.stdout, log, gate, frozen, errors, log_output), daemon=True)
     pump.start()
     process.log_pump = pump  # type: ignore[attr-defined]
     _BACKGROUND.append((process, log, pump, gate, frozen, errors))

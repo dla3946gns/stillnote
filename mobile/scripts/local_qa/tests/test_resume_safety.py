@@ -1,0 +1,73 @@
+"""Regression tests for resumed QA hardening; no real device or network is used."""
+import unittest
+from unittest import mock
+
+from local_qa import adb, catalog, parsers, proc, suites
+from local_qa.results import Mode, Status
+from local_qa.tests.fakes import FakeAdb, instrumentation_output, make_session
+
+
+class WindowPrivacyTests(unittest.TestCase):
+    def test_unknown_lock_state_is_locked(self):
+        self.assertTrue(adb.parse_keyguard_showing('no lock fields'))
+        self.assertTrue(adb.parse_keyguard_showing('isKeyguardShowing=false\nKeyguardShowing=true'))
+        self.assertFalse(adb.parse_keyguard_showing('isKeyguardShowing=false'))
+
+    def test_failed_window_query_cannot_authorize_capture(self):
+        device = adb.Adb('adb')
+        result = proc.Completed([], 1, 'isKeyguardShowing=false\nmCurrentFocus=Window{a u0 '
+                                   'com.stillnotes.app.qa/.Main}', 0)
+        with mock.patch.object(device, 'run', return_value=result):
+            self.assertTrue(device.keyguard_showing())
+            self.assertIsNone(device.foreground_package())
+
+    def test_current_focus_overrides_background_activity(self):
+        self.assertEqual(adb.parse_foreground('mFocusedApp=ActivityRecord{a u0 com.stillnotes.app.qa/.Main}\n'
+                                              'mCurrentFocus=Window{b u0 com.other.app/.Main}'),
+                         'com.other.app')
+        self.assertIsNone(adb.parse_foreground('mCurrentFocus=Window{b u0 NotificationShade}\n'
+                                              'mFocusedApp=ActivityRecord{a u0 com.stillnotes.app.qa/.Main}'))
+
+
+    def test_empty_or_missing_current_focus_is_not_qa_foreground(self):
+        background = 'mFocusedApp=ActivityRecord{a u0 com.stillnotes.app.qa/.Main}'
+        self.assertIsNone(adb.parse_foreground(background))
+        self.assertIsNone(adb.parse_foreground('mCurrentFocus=\n' + background))
+        self.assertIsNone(adb.parse_foreground(
+            'mCurrentFocus=\nmCurrentFocus=Window{a u0 com.stillnotes.app.qa/.Main}'))
+
+
+class InstrumentationSafetyTests(unittest.TestCase):
+    def test_malformed_status_does_not_produce_completed_run(self):
+        raw = instrumentation_output('com.example.Test', {'ok': 'passed'})
+        raw = raw.replace('INSTRUMENTATION_STATUS_CODE: 0', 'INSTRUMENTATION_STATUS_CODE: invalid')
+        self.assertFalse(parsers.parse_instrumentation(raw).completed)
+
+    def test_discovery_requires_normal_completion_and_no_raw_error(self):
+        device = FakeAdb('R5CT123')
+        raw = instrumentation_output('com.example.Test', {'ok': 'passed'}, crash='PRIVATE NOTE')
+        handle = suites.DeviceHandle(device, None, {})
+        with mock.patch.object(device, 'instrument', return_value=proc.Completed([], 0, raw, 0)):
+            with self.assertRaisesRegex(adb.DeviceError, 'did not complete') as raised:
+                suites.list_tests(handle, catalog.APP_RUNNER, 'com.example.Test')
+        self.assertNotIn('PRIVATE NOTE', str(raised.exception))
+
+    def test_physical_assertion_text_is_not_written_to_report(self):
+        session = make_session('Device')
+        device = FakeAdb('R5CT123', tests={'com.example.Test': {'bad': 'failed'}})
+        handle = suites.DeviceHandle(device, None, {})
+        original = device.instrument
+        def instrument(runner, args, timeout):
+            result = original(runner, args, timeout)
+            if args.get('log') != 'true':
+                result.output = result.output.replace('expected:<a> but was:<b>', 'PRIVATE NOTE')
+            return result
+        with mock.patch.object(device, 'instrument', side_effect=instrument):
+            case = suites.run_class(session, handle, catalog.APP_RUNNER, 'com.example.Test',
+                                    prefix='T', suite='regression', mode=Mode.INSTRUMENTED)[0]
+        self.assertEqual(case.status, Status.FAILED)
+        self.assertNotIn('PRIVATE NOTE', case.failure_reason)
+        self.assertNotIn('PRIVATE NOTE', case.actual)
+        self.assertNotIn('PRIVATE NOTE', ''.join(
+            (session.logs / path.name).read_text(encoding='utf-8') for path in session.logs.glob('*')
+            if path.is_file()))

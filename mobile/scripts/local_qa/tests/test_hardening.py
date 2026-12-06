@@ -151,7 +151,7 @@ class ForegroundParsingTests(unittest.TestCase):
         self.assertEqual(parse_foreground('  mCurrentFocus=Window{4f1 u0 com.stillnotes.app.qa/com.stillnotes.app.MainActivity}'),
                          'com.stillnotes.app.qa')
         self.assertEqual(parse_foreground('mCurrentFocus=Window{9 u0 NotificationShade}\n'
-                                          'mFocusedApp=ActivityRecord{77 u0 com.kakao.talk/.Main t12}'), 'com.kakao.talk')
+                                          'mFocusedApp=ActivityRecord{77 u0 com.kakao.talk/.Main t12}'), None)
         self.assertIsNone(parse_foreground('nothing here'))
 
     def test_parse_instrumentations(self):
@@ -239,8 +239,10 @@ class AppiumHardeningTests(unittest.TestCase):
             return '<hierarchy/>'
 
     def test_capture_requires_unlocked_qa_foreground(self):
-        session = make_session('Device')
+        session = make_session('Device', allow_device_screenshots=True)
         handle = mock.MagicMock()
+        handle.is_emulator = False
+        handle.adb.foreground_package.return_value = adb_module.QA_APP
         handle.adb.keyguard_showing.return_value = False
         self.assertFalse(appium_android.capture_allowed(session, handle, self.Driver('com.kakao.talk'), 'A'))
         self.assertTrue(appium_android.capture_allowed(session, handle, self.Driver(adb_module.QA_APP), 'A'))
@@ -248,8 +250,10 @@ class AppiumHardeningTests(unittest.TestCase):
         self.assertFalse(appium_android.capture_allowed(session, handle, self.Driver(adb_module.QA_APP), 'A'))
 
     def test_failed_step_with_foreign_foreground_saves_no_page_source(self):
-        session = make_session('Device')
+        session = make_session('Device', allow_device_screenshots=True)
         handle = mock.MagicMock()
+        handle.is_emulator = False
+        handle.adb.foreground_package.return_value = 'com.kakao.talk'
         handle.adb.keyguard_showing.return_value = False
         driver = self.Driver('com.kakao.talk')
         driver.find_element = mock.MagicMock(side_effect=RuntimeError('not found'))

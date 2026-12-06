@@ -160,6 +160,7 @@ class DeviceCaptureConsentTests(unittest.TestCase):
         self.assertFalse(appium_android.capture_allowed(session, handle, driver, 'APPIUM-x'))
         self.assertFalse(any(c[1:2] == ('dumpsys window',) for c in handle.adb.calls))
         consented = make_session('Device', allow_device_screenshots=True)
+        handle.adb.foreground = QA_APP
         self.assertTrue(appium_android.capture_allowed(consented, handle, driver, 'APPIUM-x'))
 
     def test_device_regression_does_not_pull_in_app_captures_without_consent(self):

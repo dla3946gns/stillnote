@@ -42,14 +42,27 @@ def is_private(args: tuple[str, ...]) -> bool:
     return any(text.startswith(prefix) for prefix in _PRIVATE_OUTPUT)
 
 
-_FOCUS = re.compile(r'(?:mCurrentFocus|mFocusedApp|topResumedActivity|mResumedActivity)=\S*\{[^}]*?\s'
-                    r'([A-Za-z][\w.]*)/[\w.$]+')
+_CURRENT_FOCUS = re.compile(r'(?m)^[ \t]*mCurrentFocus[ \t]*=[ \t]*([^\r\n]*)$')
+_FOCUS_PACKAGE = re.compile(r'(?:^|\s)([A-Za-z][\w.]*)/[\w.$]+')
+_KEYGUARD = re.compile(r'(?:\bisKeyguardShowing|\bmShowingLockscreen|\bmDreamingLockscreen|\bKeyguardShowing)'
+                       r'\s*=\s*(true|false)\b')
 _INSTRUMENTATION = re.compile(r'^instrumentation:(\S+)\s+\(target=([^)]+)\)', re.MULTILINE)
 
 
 def parse_foreground(text: str) -> str | None:
-    match = _FOCUS.search(text)
-    return match.group(1) if match else None
+    # A resumed/background activity does not establish which window is currently visible.
+    current = _CURRENT_FOCUS.findall(text)
+    matches = [_FOCUS_PACKAGE.search(value) for value in current]
+    if not matches or any(match is None for match in matches):
+        return None
+    packages = {match.group(1) for match in matches if match}
+    return next(iter(packages)) if len(packages) == 1 else None
+
+
+def parse_keyguard_showing(text: str) -> bool:
+    """Unknown or contradictory state is treated as locked, not as permission to capture."""
+    flags = _KEYGUARD.findall(text)
+    return not flags or 'true' in flags
 
 
 def parse_instrumentations(text: str) -> dict[str, str]:
@@ -247,12 +260,12 @@ class Adb:
         return destination
 
     def keyguard_showing(self) -> bool:
-        text = self.shell('dumpsys window', timeout=30, check=False)
-        return bool(re.search(r'(isKeyguardShowing|mShowingLockscreen|mDreamingLockscreen|KeyguardShowing)=true',
-                              text))
+        result = self.run('shell', 'dumpsys window', timeout=30, check=False)
+        return not result.ok or parse_keyguard_showing(result.output)
 
     def foreground_package(self) -> str | None:
-        return parse_foreground(self.shell('dumpsys window', timeout=30, check=False))
+        result = self.run('shell', 'dumpsys window', timeout=30, check=False)
+        return parse_foreground(result.output) if result.ok else None
 
     def screenshot(self, destination: Path, tag: str = 'shot') -> Path:
         """tag makes the on-device temp file unique per run and test, so parallel runs never share it."""
