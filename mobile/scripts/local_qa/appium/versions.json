@@ -1,5 +1,5 @@
 {
   "appium": "4.0.2",
-  "appium-uiautomator2-driver": null,
-  "_comment": "Set appium-uiautomator2-driver to an exact version once confirmed compatible with Appium 4.0.2. While null, setup installs the driver once and records it in .qa-local/appium-lock.json; later installs reuse that lock."
+  "appium-uiautomator2-driver": "10.4.3",
+  "_comment": "appium-uiautomator2-driver 10.4.3 declares peerDependencies appium ^4.0.0-beta.8 (npm registry), so it is compatible with Appium 4.0.2. Change both together."
 }

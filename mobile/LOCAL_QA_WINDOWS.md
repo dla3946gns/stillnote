@@ -2,7 +2,7 @@
 
 GitHub Actions 없이 Windows 노트북에서 Android 빌드·에뮬레이터·실기기·AI·회귀 QA를 실행하고 JSON·JUnit XML·HTML 보고서를 만듭니다. PowerShell 진입점은 얇은 래퍼이며, 실제 로직은 단위 테스트가 있는 Python 패키지 `mobile/scripts/local_qa`(표준 라이브러리만 사용, Appium 스위트만 Appium-Python-Client 필요)에 있습니다.
 
-> 상태: 코드와 자동화 자체 단위 테스트(161개)는 작성·실행했습니다. **실제 Windows·에뮬레이터·휴대전화에서는 아직 한 번도 실행하지 않았습니다.** 아래 "실기기 연결 후 확인할 항목"을 참고하세요.
+> 상태: 코드와 자동화 자체 단위 테스트(162개)는 작성·실행했습니다. **실제 Windows·에뮬레이터·휴대전화에서는 아직 한 번도 실행하지 않았습니다.** 아래 "실기기 연결 후 확인할 항목"을 참고하세요.
 
 ## 1. 최초 실행 (처음 한 번)
 
@@ -12,7 +12,7 @@ GitHub Actions 없이 Windows 노트북에서 Android 빌드·에뮬레이터·�
 git switch work/ai-ondevice-qa
 ./mobile/scripts/setup-qa.ps1            # 점검만. 아무것도 바꾸지 않음
 ./mobile/scripts/setup-qa.ps1 -Install   # 없는 것만 설치
-./mobile/scripts/run-qa.ps1 -SelfTest    # 자동화 자체 검사 (PowerShell 구문 + Python 161개)
+./mobile/scripts/run-qa.ps1 -SelfTest    # 자동화 자체 검사 (PowerShell 구문 + Python 162개)
 ./mobile/scripts/run-qa.ps1 -Suite Unit  # KMP 공통 단위 테스트 (130개 이상 + commonTest 소스의 테스트 ID가 모두 실행됐는지 확인)
 ./mobile/scripts/run-qa.ps1 -Target Emulator
 ```
@@ -25,7 +25,7 @@ git switch work/ai-ondevice-qa
 | Android cmdline-tools | Google 공식 zip을 내려받아 압축 해제 | `<SDK>\cmdline-tools\latest` |
 | platform-tools(ADB), emulator, build-tools 36.0.0, API 35 Google APIs 이미지 | `sdkmanager` (라이선스는 직접 동의. `-AcceptAndroidLicenses`로 자동 동의 가능) | 기존 SDK 또는 `%LOCALAPPDATA%\Android\Sdk` |
 | Python 가상환경 + Appium-Python-Client 6.7.0 | `venv`, `pip` | `.qa-local\venv` |
-| Appium 4.0.2 + UiAutomator2 드라이버 | `npm --prefix`, `appium driver install uiautomator2@<고정 버전>` (전역 설치 없음). 버전은 `local_qa/appium/versions.json`이 우선이며, 비어 있으면 처음 설치한 버전을 `.qa-local/appium-lock.json`에 기록해 이후 고정 | `.qa-local\appium`, `.qa-local\appium-home` |
+| Appium 4.0.2 + UiAutomator2 드라이버 | `npm --prefix`, `appium driver install uiautomator2@10.4.3` (전역 설치 없음). 버전은 `local_qa/appium/versions.json`에 고정(드라이버 10.4.3은 Appium `^4.0.0-beta.8`을 요구해 4.0.2와 호환). 이미 다른 버전이 설치돼 있으면 설치를 멈추고 안내 | `.qa-local\appium`, `.qa-local\appium-home` |
 | `mobile\local.properties`의 `sdk.dir` | 파일이 없을 때만 작성 (Git 제외 파일) | |
 
 Android 플랫폼 37/37.1은 Gradle이 첫 빌드 때 받습니다. Gradle 자체는 저장소의 wrapper를 사용합니다.

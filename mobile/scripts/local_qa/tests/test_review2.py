@@ -517,3 +517,18 @@ class SharedTestIdTests(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class RepositoryPinTests(unittest.TestCase):
+    """Additional: UiAutomator2 is pinned to an exact version in the repository."""
+
+    def test_versions_are_exact(self):
+        import re
+        from local_qa import setup
+        versions = setup.pinned_versions()
+        for package in ('appium', setup.DRIVER_PACKAGE):
+            self.assertRegex(versions[package] or '', r'^\d+\.\d+\.\d+$', package)
+        qa = Path(tempfile.mkdtemp())
+        self.assertEqual(setup.driver_pin(qa), (versions[setup.DRIVER_PACKAGE], 'versions.json'))
+        self.assertTrue(re.fullmatch(r'uiautomator2@\d+\.\d+\.\d+',
+                                     setup.driver_install_command('appium', setup.driver_pin(qa)[0])[-1]))
