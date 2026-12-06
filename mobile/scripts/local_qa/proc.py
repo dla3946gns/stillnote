@@ -137,12 +137,39 @@ def _write_log(log: Path, command: Sequence[str], output: str) -> None:
         stream.write(f'$ {display(command)}\n{redact(output)}\n')
 
 
-def _pump(stream, log: Path) -> None:
-    """Copy a child's output to its log line by line, redacting before anything touches the disk."""
-    with log.open('a', encoding='utf-8') as out:
-        for line in stream:
-            out.write(redact(line))
-            out.flush()
+_BACKGROUND = []
+
+
+def _pump(stream, log: Path, gate, frozen, errors) -> None:
+    """Write redacted output; a frozen log is immutable even while its child is alive."""
+    try:
+        with log.open('a', encoding='utf-8') as out:
+            for line in stream:
+                with gate:
+                    if not frozen.is_set():
+                        out.write(redact(line))
+                        out.flush()
+    except (OSError, ValueError) as error:
+        errors.append(redact(str(error)))
+
+
+def finalize_background_logs(output: Path, timeout: float = 10) -> list[str]:
+    """Drain stopped children and freeze live ones before artifact hashes are computed."""
+    problems = []
+    for record in list(_BACKGROUND):
+        process, log, pump, gate, frozen, errors = record
+        if not log.resolve().is_relative_to(output.resolve()):
+            continue
+        if process.poll() is not None:
+            pump.join(timeout)
+            if pump.is_alive():
+                problems.append(f'{log.name}: log thread did not finish')
+        # Wait for any current write/flush, then prevent later writes.
+        with gate:
+            frozen.set()
+        problems.extend(f'{log.name}: {error}' for error in errors)
+        _BACKGROUND.remove(record)
+    return problems
 
 
 def start_background(command: Sequence[str], log: Path, env: dict | None = None) -> subprocess.Popen:
@@ -157,7 +184,9 @@ def start_background(command: Sequence[str], log: Path, env: dict | None = None)
                                    creationflags=flags)
     except FileNotFoundError as error:
         raise ToolMissing(f'Program not found: {command[0]}') from error
-    pump = threading.Thread(target=_pump, args=(process.stdout, log), daemon=True)
+    gate, frozen, errors = threading.Lock(), threading.Event(), []
+    pump = threading.Thread(target=_pump, args=(process.stdout, log, gate, frozen, errors), daemon=True)
     pump.start()
     process.log_pump = pump  # type: ignore[attr-defined]
+    _BACKGROUND.append((process, log, pump, gate, frozen, errors))
     return process

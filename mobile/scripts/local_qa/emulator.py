@@ -57,7 +57,7 @@ def is_link(path: Path) -> bool:
 def check_real_location(home: Path, name: str = QA_AVD_NAME) -> None:
     """The AVD home and the AVD folder must be real folders, and the AVD must really sit inside the home."""
     directory = avd_dir(home, name)
-    for path in (home, directory):
+    for path in (home.parent, home, directory):
         if is_link(path):
             raise EmulatorError(f'{path} is a symbolic link or junction; refusing to use it as the QA AVD')
     real_home = os.path.normcase(os.path.realpath(home))
@@ -124,6 +124,7 @@ class AvdLock:
 
     def __init__(self, home: Path, name: str, owner: str):
         self.path = home / f'{name}.qa-lock'
+        self._released = False
         try:
             descriptor = os.open(self.path, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
         except FileExistsError:
@@ -133,6 +134,9 @@ class AvdLock:
             json.dump({'owner': owner, 'pid': os.getpid()}, stream)
 
     def release(self) -> None:
+        if self._released:
+            return
+        self._released = True
         try:
             self.path.unlink()
         except FileNotFoundError:
@@ -154,7 +158,7 @@ class RunningEmulator:
                 self.process.kill()
                 self.process.wait(timeout=30)
         finally:
-            if self.lock:
+            if self.lock and self.process.poll() is not None:
                 self.lock.release()
 
 
@@ -171,12 +175,14 @@ def running_avd_serials(adb_exe: str, name: str) -> list[str]:
 
 
 def start(sdk: Sdk, adb_exe: str, *, home: Path, name: str = QA_AVD_NAME, headless: bool, log: Path,
-          boot_timeout: float) -> tuple[RunningEmulator, Adb]:
-    if not sdk.emulator:
-        raise EmulatorError('Android Emulator not installed')
-    check_ownership(home, name)
-    lock = AvdLock(home, name, owner=str(log.parent.parent.name))
+          boot_timeout: float, lock: AvdLock | None = None) -> tuple[RunningEmulator, Adb]:
+    if lock is None:
+        check_ownership(home, name)
+        lock = AvdLock(home, name, owner=str(log.parent.parent.name))
     try:
+        if not sdk.emulator:
+            raise EmulatorError('Android Emulator not installed')
+        check_ownership(home, name)
         if running_avd_serials(adb_exe, name):
             raise EmulatorError(f'{name} is already running; stop it before starting a QA run')
         port = free_port_pair()

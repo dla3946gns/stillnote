@@ -298,10 +298,18 @@ def acquire(session: Session) -> DeviceHandle:
     log = session.logs / 'adb.log'
     if session.options.target == 'Emulator':
         home = android_env.avd_home(session.qa_home)
-        state = emulator.ensure_avd(session.sdk, home, log=log)
-        session.recorder.notes.append(f'QA AVD {android_env.QA_AVD_NAME} in .qa-local/avd: {state}')
+        emulator.check_real_location(home)
+        home.mkdir(parents=True, exist_ok=True)
+        lock = emulator.AvdLock(home, android_env.QA_AVD_NAME, session.run_id)
+        try:
+            state = emulator.ensure_avd(session.sdk, home, log=log)
+            session.recorder.notes.append(f'QA AVD {android_env.QA_AVD_NAME} in .qa-local/avd: {state}')
+        except BaseException:
+            lock.release()
+            raise
         running, adb = emulator.start(session.sdk, session.sdk.adb, home=home, headless=session.options.headless,
-                                      log=session.logs / 'emulator.log', boot_timeout=session.options.boot_timeout)
+                                      log=session.logs / 'emulator.log', boot_timeout=session.options.boot_timeout,
+                                      lock=lock)
         try:
             ime = emulator.prepare_for_ui_tests(adb)
             session.recorder.notes.append(f'Emulator IME: {ime}')

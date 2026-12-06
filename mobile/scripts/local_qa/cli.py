@@ -71,6 +71,8 @@ def output_dir(repo: Path, context: RunContext) -> Path:
 
 
 def finish(recorder: Recorder, output: Path) -> int:
+    for problem in proc.finalize_background_logs(output):
+        recorder.artifact_error(problem)
     proc.sanitize_tree(output)   # child-process logs (emulator, Appium, Gradle) are redacted too
     document = reports.write_all(recorder, output)
     counts = document['counts']

@@ -17,7 +17,7 @@ import urllib.error
 import urllib.request
 import uuid
 
-from . import android_env, proc, suites
+from . import android_env, proc, setup, suites
 from .adb import QA_APP
 from .results import Failure, Mode, TestCase
 
@@ -81,6 +81,7 @@ class OwnedServer:
                 self.process.wait(timeout=20)
             except Exception:
                 self.process.kill()
+                self.process.wait(timeout=20)
 
 
 def start_server(session, appium: str, env: dict) -> OwnedServer:
@@ -122,6 +123,11 @@ def run(session, handle) -> None:
     env = {'APPIUM_HOME': str(session.qa_home / 'appium-home')}
     if session.sdk.root:
         env.update({'ANDROID_HOME': str(session.sdk.root), 'ANDROID_SDK_ROOT': str(session.sdk.root)})
+    try:
+        setup.verify_appium_versions(session.qa_home, appium, env)
+    except (RuntimeError, ValueError) as error:
+        not_run(proc.redact(str(error)))
+        return
     server = start_server(session, appium, env)
     driver = None
     try:

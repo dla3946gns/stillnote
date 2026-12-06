@@ -322,11 +322,13 @@ class DriverPinTests(unittest.TestCase):
         (qa / 'appium' / 'node_modules' / '.bin').mkdir(parents=True)
         with mock.patch.object(setup.proc, 'which', return_value='npm'), \
                 mock.patch.object(setup.android_env, 'appium_command', return_value='appium'), \
+                mock.patch.object(setup.proc, 'run', return_value=proc.Completed([], 0, '4.0.2', 0)), \
                 mock.patch.object(setup, 'driver_pin', return_value=('2.0.0', 'versions.json')):
             with self.assertRaises(RuntimeError):
                 setup.install_appium(qa, qa / 'setup.log', {})
         with mock.patch.object(setup.proc, 'which', return_value='npm'), \
                 mock.patch.object(setup.android_env, 'appium_command', return_value='appium'), \
+                mock.patch.object(setup.proc, 'run', return_value=proc.Completed([], 0, '4.0.2', 0)), \
                 mock.patch.object(setup, 'driver_pin', return_value=('1.0.0', 'versions.json')):
             self.assertIn('reused UiAutomator2 driver 1.0.0', setup.install_appium(qa, qa / 'setup.log', {}))
 

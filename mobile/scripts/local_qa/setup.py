@@ -149,6 +149,19 @@ def install(repo: Path, *, accept_licenses: bool, skip_appium: bool, cmdline_too
     return actions
 
 
+def verify_appium_versions(qa_home: Path, appium: str, env: dict, *, verify_driver: bool = True) -> None:
+    """Reject an unknown/mismatched existing toolchain instead of silently upgrading it."""
+    result = proc.run([appium, '--version'], timeout=60,
+                      env={**env, 'APPIUM_HOME': str(qa_home / 'appium-home')})
+    versions = [line.strip() for line in result.output.splitlines() if line.strip()]
+    if not result.ok or not versions or versions[-1] != APPIUM_VERSION:
+        raise RuntimeError(f'Appium must be exactly {APPIUM_VERSION}; check the existing local installation')
+    if verify_driver:
+        expected, source = driver_pin(qa_home)
+        if not expected or source != 'versions.json' or installed_driver_version(qa_home) != expected:
+            raise RuntimeError(f'UiAutomator2 must match versions.json ({expected}); check the existing installation')
+
+
 def install_appium(qa_home: Path, log: Path, env: dict) -> list[str]:
     npm = proc.which('npm')
     if not npm:
@@ -165,6 +178,9 @@ def install_appium(qa_home: Path, log: Path, env: dict) -> list[str]:
     else:
         actions.append('reused Appium')
     appium = android_env.appium_command(qa_home)
+    if not appium:
+        raise RuntimeError('Appium executable not found after installation')
+    verify_appium_versions(qa_home, appium, env, verify_driver=False)
     home = qa_home / 'appium-home'
     version, source = driver_pin(qa_home)
     installed = installed_driver_version(qa_home)
@@ -179,6 +195,8 @@ def install_appium(qa_home: Path, log: Path, env: dict) -> list[str]:
         if not result.ok:
             raise RuntimeError(f'appium driver install uiautomator2 failed; see {log}')
         installed = installed_driver_version(qa_home)
+        if not installed or (version is not None and installed != version):
+            raise RuntimeError('UiAutomator2 installation did not produce the expected version')
         actions.append(f'installed UiAutomator2 driver {installed} ({source})')
     if source == 'unpinned' and installed:
         lock_file(qa_home).write_text(json.dumps({DRIVER_PACKAGE: installed}), encoding='utf-8')

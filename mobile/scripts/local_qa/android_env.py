@@ -202,4 +202,9 @@ def doctor(mobile_dir: Path, qa_home: Path) -> list[Check]:
 
 def appium_command(qa_home: Path) -> str | None:
     bin_dir = qa_home / 'appium' / 'node_modules' / '.bin'
-    return proc.which('appium', [bin_dir]) if bin_dir.is_dir() else None
+    suffixes = ('appium.cmd', 'appium.exe', 'appium') if os.name == 'nt' else ('appium',)
+    for name in suffixes:
+        candidate = bin_dir / name
+        if candidate.is_file():
+            return str(candidate)
+    return None
