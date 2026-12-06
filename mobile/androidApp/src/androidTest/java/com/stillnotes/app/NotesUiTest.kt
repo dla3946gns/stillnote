@@ -179,7 +179,11 @@ class NotesUiTest {
         }
     }
 
+    private fun maySaveInAppCapture(): Boolean =
+        isEmulator() || InstrumentationRegistry.getArguments().getString("allowDeviceScreenshots") == "true"
+
     private fun captureKeyboardLayout(name: String) {
+        if (!maySaveInAppCapture()) return
         val night = (targetContext().resources.configuration.uiMode
             and Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES
         val screenshot = compose.onRoot().captureToImage().asAndroidBitmap()
@@ -199,6 +203,7 @@ class NotesUiTest {
      */
     private fun captureStoreListing(name: String) {
         // run-qa.ps1 -Target Device passes sharedMediaCapture=false: nothing is written to the owner's gallery.
+        if (!isEmulator()) return
         if (InstrumentationRegistry.getArguments().getString("sharedMediaCapture") == "false") return
         val night = (targetContext().resources.configuration.uiMode
             and Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES
@@ -716,6 +721,7 @@ class NotesUiTest {
         assertEquals("Notes list background should match system theme", expected,
             screenshot.getPixel(3, screenshot.height / 2))
 
+        if (!maySaveInAppCapture()) return
         val output = File(targetContext().getExternalFilesDir("qa"), "notes-list-${if (night) "dark" else "light"}.png")
         checkNotNull(output.parentFile).mkdirs()
         output.outputStream().use { stream ->

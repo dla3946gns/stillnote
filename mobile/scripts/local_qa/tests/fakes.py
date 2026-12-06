@@ -126,7 +126,7 @@ class FakeAdb(Adb):
             self.wifi = '0' if (enable and self.restore_breaks_wifi) else ('1' if enable else '0')
         elif text.startswith('shell svc data'):
             self.data = '1' if 'enable' in text else '0'
-        elif text.startswith('shell ip route get'):
+        elif text.startswith(('shell ip route get', 'shell ip -6 route get')):
             offline = self.airplane == '1' and self.wifi == '0' and self.data == '0'
             out = self.route_output if self.route_output is not None else (
                 'RTNETLINK answers: Network is unreachable\nrc=2' if offline and not self.online_in_airplane

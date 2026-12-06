@@ -114,7 +114,11 @@ class Adb:
 
     # ------------------------------------------------------------------ discovery
     def devices(self) -> list[Device]:
-        devices = parse_devices(proc.run([self.executable, 'devices', '-l'], timeout=30, log=self.log).output)
+        # Discovery precedes registration of serials: never log the raw device list.
+        result = proc.run([self.executable, 'devices', '-l'], timeout=30, log=self.log, log_output=False)
+        if not result.ok:
+            raise DeviceError('ADB device discovery failed')
+        devices = parse_devices(result.output)
         for device in devices:
             proc.register_sensitive(device.serial, 'device')
         return devices
@@ -240,9 +244,13 @@ class Adb:
             raise UnsafeArguments(f'Unsafe screenshot tag {tag!r}')
         destination.parent.mkdir(parents=True, exist_ok=True)
         remote = f'/data/local/tmp/ajnotes-qa-{tag}.png'
-        self.shell(f'screencap -p {remote}', timeout=30)
-        self.run('pull', remote, str(destination), timeout=60)
-        self.shell(f'rm -f {remote}', timeout=20, check=False)
+        try:
+            self.shell(f'screencap -p {remote}', timeout=30)
+            result = self.run('pull', remote, str(destination), timeout=60)
+            if not result.ok:
+                raise DeviceError('Screenshot pull failed')
+        finally:
+            self.shell(f'rm -f {remote}', timeout=20, check=False)
         if not destination.is_file() or destination.stat().st_size == 0:
             raise DeviceError('Empty screenshot')
         return destination
@@ -281,27 +289,38 @@ class Adb:
         self.shell(f'svc data {"enable" if enabled else "disable"}', timeout=30)
 
     def network_reachable(self) -> bool | None:
-        """True if the internet answers by IP or DNS; None when the check itself could not run."""
-        answered = False
+        """True if a probe answers; False only for valid no-reply exit codes, otherwise unknown."""
+        unknown = False
         for target in ('8.8.8.8', 'connectivitycheck.gstatic.com'):
-            output = self.shell(f'ping -c 1 -W 3 {target} >/dev/null 2>&1; echo rc=$?', timeout=30, check=False)
-            match = re.search(r'rc=(\d+)', output)
-            if not match:
+            result = self.run('shell', f'ping -c 1 -W 3 {target} 2>&1; echo rc=$?',
+                              timeout=30, check=False)
+            match = re.search(r'^rc=(\d+)\s*$', result.output, re.MULTILINE)
+            if not result.ok or not match:
+                unknown = True
                 continue
-            answered = True
             if match.group(1) == '0':
                 return True
-        return False if answered else None
+            if match.group(1) != '1' or re.search(
+                    r'not found|permission denied|invalid option|usage:|operation not permitted',
+                    result.output, re.IGNORECASE):
+                unknown = True
+        return None if unknown else False
 
     def has_default_route(self) -> bool | None:
-        """Whether the kernel still has a route to the internet; None when undeterminable."""
-        output = self.shell('ip route get 8.8.8.8 2>&1; echo rc=$?', timeout=30, check=False)
-        match = re.search(r'rc=(\d+)', output)
-        if not match:
-            return None
-        if match.group(1) != '0' or 'unreachable' in output.lower():
-            return False
-        return True if (' via ' in output or ' dev ' in output) else None
+        """Inspect both address families; only explicit network-unreachable results prove no route."""
+        unknown = False
+        for command in ('ip route get 8.8.8.8', 'ip -6 route get 2001:4860:4860::8888'):
+            result = self.run('shell', command + ' 2>&1; echo rc=$?', timeout=30, check=False)
+            match = re.search(r'^rc=(\d+)\s*$', result.output, re.MULTILINE)
+            if not result.ok or not match:
+                unknown = True
+                continue
+            if match.group(1) == '0' and (' via ' in result.output or ' dev ' in result.output):
+                return True
+            if match.group(1) != '2' or not re.search(
+                    r'network is unreachable|no route to host', result.output, re.IGNORECASE):
+                unknown = True
+        return None if unknown else False
 
     def night_mode(self) -> str:
         return self.shell('cmd uimode night', timeout=20, check=False).strip()

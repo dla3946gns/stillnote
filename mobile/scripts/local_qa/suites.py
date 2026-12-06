@@ -235,7 +235,13 @@ def run_unit(session: Session) -> None:
 
     def body() -> None:
         for directory in results_dirs:  # forces re-execution so results belong to this run
-            shutil.rmtree(directory, ignore_errors=True)
+            if directory.exists():
+                try:
+                    shutil.rmtree(directory)
+                except OSError as error:
+                    raise BuildError('Could not remove prior JUnit results; refusing to reuse stale XML') from error
+            if directory.exists():
+                raise BuildError('Prior JUnit results still exist; refusing to run')
         result = gradle(session, [':shared:testAndroidHostTest', ':androidApp:testDebugUnitTest'], 'gradle-unit.log',
                         ['--continue'])
         host = [r for d in results_dirs if d.is_dir() for r in parsers.parse_junit_dir(d)]
@@ -458,7 +464,10 @@ def run_class(session: Session, handle: DeviceHandle, runner: str, test_class: s
     listed = list_tests(handle, runner, test_class)
     expected = catalog.CLASS_TESTS.get(test_class, [])
     short = test_class.rsplit('.', 1)[-1]
-    device_args = {} if handle.is_emulator or runner != catalog.APP_RUNNER else {'sharedMediaCapture': 'false'}
+    device_args = {}
+    if not handle.is_emulator and runner == catalog.APP_RUNNER:
+        device_args = {'sharedMediaCapture': 'false',
+                       'allowDeviceScreenshots': str(session.options.allow_device_screenshots).lower()}
     for method in [m for m in expected if m not in listed]:
         cases.append(session.add(TestCase(f'{prefix}-{short}-{method}', method, suite, mode,
                                           catalog.expected_for(method), required=required)).failed(

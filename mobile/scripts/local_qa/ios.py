@@ -71,8 +71,8 @@ def ingest(session, result_file: Path | None, failure: str = '', smoke_exit: int
         elif smoke_exit not in (None, 0):
             case.failed(f'Smoke 명령이 exit {smoke_exit}로 끝남 (result.json passed={data.get("passed")}); '
                         '두 결과가 모두 성공이어야 함')
-        elif step in steps and data.get('passed') is False and step == steps[-1] and _first_missing(steps) is None:
-            case.failed('모든 단계가 기록됐지만 result.json이 passed=false — 결과 불일치')
+        elif step in steps and _first_missing(steps) is None and (data.get('passed') is not True or smoke_exit != 0):
+            case.failed('모든 단계가 기록됐지만 명시적인 passed=true 및 exit 0이 없음 — 결과 불일치')
         elif step in steps:
             case.passed('result.json에 단계 캡처 기록됨')
         elif data.get('passed'):
