@@ -51,7 +51,8 @@ def copy_evidence(session, result_file: Path) -> Path:
     return copied
 
 
-def ingest(session, result_file: Path | None, failure: str = '') -> None:
+def ingest(session, result_file: Path | None, failure: str = '', smoke_exit: int | None = None) -> None:
+    """Steps pass only when result.json records them AND (if known) the Smoke command exited 0."""
     data = {}
     if result_file and result_file.is_file():
         result_file = copy_evidence(session, result_file)
@@ -67,6 +68,11 @@ def ingest(session, result_file: Path | None, failure: str = '') -> None:
             case.logs.append(str(result_file))
         if not data:
             case.not_run(failure or 'Smoke 결과(result.json)가 없음', Failure.ENVIRONMENT)
+        elif smoke_exit not in (None, 0):
+            case.failed(f'Smoke 명령이 exit {smoke_exit}로 끝남 (result.json passed={data.get("passed")}); '
+                        '두 결과가 모두 성공이어야 함')
+        elif step in steps and data.get('passed') is False and step == steps[-1] and _first_missing(steps) is None:
+            case.failed('모든 단계가 기록됐지만 result.json이 passed=false — 결과 불일치')
         elif step in steps:
             case.passed('result.json에 단계 캡처 기록됨')
         elif data.get('passed'):
@@ -117,4 +123,4 @@ def run(session, udid: str | None, ios_version: str | None) -> None:
     after = latest_result(repo)
     fresh = after if after and after != before else None
     ingest(session, fresh, '' if fresh else f'Smoke exit {result.returncode}, 새 result.json 없음 '
-                                            '(Tunnel/Server 창이 실행 중인지 확인)')
+                                            '(Tunnel/Server 창이 실행 중인지 확인)', smoke_exit=result.returncode)

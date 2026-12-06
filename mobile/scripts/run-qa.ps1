@@ -25,6 +25,7 @@ param(
     [string]$Pair,
     [switch]$AllowModelDownload,
     [switch]$AllowQaAppReplace,
+    [switch]$AllowDeviceScreenshots,
     [switch]$Headless,
     [switch]$KeepEmulator,
     [switch]$KeepApps,

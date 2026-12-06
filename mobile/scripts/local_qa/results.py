@@ -41,6 +41,7 @@ class Failure(str, enum.Enum):
     ARTIFACT = 'artifact-collection-failure'
     USAGE = 'usage-error'
     INTERNAL = 'automation-internal-error'
+    COVERAGE = 'required-evidence-missing'   # ran, but what had to be proven was not (e.g. no real AI result)
 
 
 class ExitCode(enum.IntEnum):
@@ -65,10 +66,11 @@ _FAILURE_EXIT = {
     Failure.BUILD: ExitCode.BUILD,
     Failure.TIMEOUT: ExitCode.TIMEOUT,
     Failure.TEST: ExitCode.TEST_FAILURE,
+    Failure.COVERAGE: ExitCode.INCOMPLETE,
     Failure.ARTIFACT: ExitCode.ARTIFACT,
 }
 _PRIORITY = [Failure.INTERNAL, Failure.USAGE, Failure.ENVIRONMENT, Failure.DEVICE, Failure.BUILD, Failure.TIMEOUT,
-             Failure.TEST, Failure.ARTIFACT]
+             Failure.TEST, Failure.COVERAGE, Failure.ARTIFACT]
 
 
 @dataclasses.dataclass
@@ -192,8 +194,11 @@ def verdict(cases: list[TestCase], artifact_errors: list[str], strict: bool = Fa
     if not product_passed:
         return 'INCOMPLETE', ExitCode.INCOMPLETE
     skipped = [c for c in cases if c.status == Status.SKIPPED and c.required]
+    # Strict mode: something required did not run, which outranks missing screenshots/logs.
+    if skipped and strict:
+        return 'INCOMPLETE', ExitCode.INCOMPLETE
     if artifact_errors or Failure.ARTIFACT in kinds:
         return 'PASS_WITH_ARTIFACT_ERRORS', ExitCode.ARTIFACT
     if skipped:
-        return ('INCOMPLETE', ExitCode.INCOMPLETE) if strict else ('PASS_WITH_SKIPS', ExitCode.PASS)
+        return 'PASS_WITH_SKIPS', ExitCode.PASS
     return 'PASS', ExitCode.PASS

@@ -2,7 +2,7 @@
 
 GitHub Actions 없이 Windows 노트북에서 Android 빌드·에뮬레이터·실기기·AI·회귀 QA를 실행하고 JSON·JUnit XML·HTML 보고서를 만듭니다. PowerShell 진입점은 얇은 래퍼이며, 실제 로직은 단위 테스트가 있는 Python 패키지 `mobile/scripts/local_qa`(표준 라이브러리만 사용, Appium 스위트만 Appium-Python-Client 필요)에 있습니다.
 
-> 상태: 코드와 자동화 자체 단위 테스트(116개)는 작성·실행했습니다. **실제 Windows·에뮬레이터·휴대전화에서는 아직 한 번도 실행하지 않았습니다.** 아래 "실기기 연결 후 확인할 항목"을 참고하세요.
+> 상태: 코드와 자동화 자체 단위 테스트(161개)는 작성·실행했습니다. **실제 Windows·에뮬레이터·휴대전화에서는 아직 한 번도 실행하지 않았습니다.** 아래 "실기기 연결 후 확인할 항목"을 참고하세요.
 
 ## 1. 최초 실행 (처음 한 번)
 
@@ -12,8 +12,8 @@ GitHub Actions 없이 Windows 노트북에서 Android 빌드·에뮬레이터·�
 git switch work/ai-ondevice-qa
 ./mobile/scripts/setup-qa.ps1            # 점검만. 아무것도 바꾸지 않음
 ./mobile/scripts/setup-qa.ps1 -Install   # 없는 것만 설치
-./mobile/scripts/run-qa.ps1 -SelfTest    # 자동화 자체 검사 (PowerShell 구문 + Python 116개)
-./mobile/scripts/run-qa.ps1 -Suite Unit  # KMP 공통 단위 테스트 (130개 이상 실행 확인)
+./mobile/scripts/run-qa.ps1 -SelfTest    # 자동화 자체 검사 (PowerShell 구문 + Python 161개)
+./mobile/scripts/run-qa.ps1 -Suite Unit  # KMP 공통 단위 테스트 (130개 이상 + commonTest 소스의 테스트 ID가 모두 실행됐는지 확인)
 ./mobile/scripts/run-qa.ps1 -Target Emulator
 ```
 
@@ -38,8 +38,8 @@ Android 플랫폼 37/37.1은 Gradle이 첫 빌드 때 받습니다. Gradle 자�
 |---|---|
 | `setup-qa.ps1` | 환경 점검 (JDK, SDK, cmdline-tools, Gradle wrapper, ADB, Emulator, 시스템 이미지, QA AVD, 가상화, Appium, UiAutomator2, Python 클라이언트) |
 | `setup-qa.ps1 -Install` | 누락 도구 설치 |
-| `run-qa.ps1 -Target Emulator` | 빌드 → QA AVD 생성(없을 때만)·부팅 → 설치 → 회귀(라이트·다크) → AI(가상 응답) → Appium → 정리 |
-| `run-qa.ps1 -Target Device` | 연결된 Android 휴대전화에서 같은 흐름. AI는 실제 지원 여부에 따라 실제 추론 포함 |
+| `run-qa.ps1 -Target Emulator` | 빌드 → QA AVD 생성(없을 때만)·부팅 → 설치 → 회귀(라이트·다크) → AI(가상 응답) → Appium → 정리. **KMP 단위 테스트는 포함하지 않음**(`-Suite Unit`으로 따로 실행) |
+| `run-qa.ps1 -Target Device` | 연결된 Android 휴대전화에서 같은 흐름(단위 테스트 미포함). 실제 모델 추론이 한 건도 검증되지 않으면 `AI-REAL-COVERAGE`가 미실행이 되어 종료 코드 7 |
 | `run-qa.ps1 -Target Device -Suite AI` | 실기기 AI QA만 |
 | `run-qa.ps1 -Suite Unit` | `:shared:testAndroidHostTest :androidApp:testDebugUnitTest` (기기 불필요) |
 | `run-qa.ps1 -Suite Regression` | 회귀 테스트 (기본 대상 Emulator, `-Target Device` 가능) |
@@ -47,7 +47,7 @@ Android 플랫폼 37/37.1은 Gradle이 첫 빌드 때 받습니다. Gradle 자�
 | `run-qa.ps1 -Target iOS -Udid <UDID> -IosVersion 26.1` | PR #52 도구가 있을 때 iPhone Smoke 결과를 보고서로 변환 |
 | `run-qa.ps1 -SelfTest` / `setup-qa.ps1 -SelfTest` | 자동화 자체 검사 |
 
-주요 옵션: `-Serial`(기기 여러 대), `-Connect host:port`(무선 ADB), `-Pair host:port`(무선 페어링, 코드는 환경 변수), `-AllowModelDownload`(모델 다운로드 명시 동의), `-AllowQaAppReplace`(실기기에 이미 설치된 QA 앱의 데이터를 지워도 됨), `-Headless`, `-KeepEmulator`, `-KeepApps`, `-SkipBuild`(현재 커밋·깨끗한 작업 트리에서 run-qa.ps1이 빌드한 APK이고 SHA-256이 같을 때만 재사용), `-SkipAppium`, `-Strict`(건너뜀도 미완료로 처리), `-BuildTimeoutSec`, `-TestTimeoutSec`, `-BootTimeoutSec`.
+주요 옵션: `-Serial`(기기 여러 대), `-Connect host:port`(무선 ADB), `-Pair host:port`(무선 페어링, 코드는 환경 변수), `-AllowModelDownload`(모델 다운로드 명시 동의), `-AllowQaAppReplace`(실기기에 이미 설치된 QA 앱의 데이터를 지워도 됨), `-AllowDeviceScreenshots`(실기기 스크린샷·Appium page source 수집 동의, 기본은 수집 안 함), `-Headless`, `-KeepEmulator`, `-KeepApps`, `-SkipBuild`(현재 커밋·깨끗한 작업 트리에서 run-qa.ps1이 빌드한 APK이고 SHA-256이 같을 때만 재사용), `-SkipAppium`, `-Strict`(건너뜀도 미완료로 처리), `-BuildTimeoutSec`, `-TestTimeoutSec`, `-BootTimeoutSec`.
 
 무선 ADB 예시(Android 11+ 개발자 옵션 → 무선 디버깅):
 
@@ -91,12 +91,14 @@ Remove-Item Env:QA_ADB_PAIRING_CODE
   - `NotesUiTest`도 실기기에서 대상 패키지가 `com.stillnotes.app`이면 메모 파일을 지우기 전에 중단합니다(에뮬레이터 CI는 기존대로 동작).
   - ADB 래퍼는 QA 패키지 4개 외의 설치·제거·계측 실행을 코드에서 거부합니다.
 - **기존 설치 보존:** 실기기에 QA 앱이 이미 있으면 데이터 보호를 위해 중단합니다(`-AllowQaAppReplace`로 허용). 이번 실행 전에 있던 QA·AI Lab 앱은 끝나고 제거하지 않으며, 이번 실행이 설치한 것만 제거합니다.
-- **전용 AVD:** QA AVD는 `.qa-local/avd`(`ANDROID_AVD_HOME`)에만 만들고 소유 표식 파일을 남깁니다. 표식이 없거나 다른 경로를 가리키는 AVD는 재사용하지 않습니다. 사용자의 `~/.android/avd`는 목록에도 나타나지 않습니다. 5554가 아닌 빈 포트에서 실행하며 직접 시작한 에뮬레이터만 종료합니다.
-- **기기 상태 복원:** 다크 모드, 비행기 모드, Wi-Fi, 모바일 데이터를 원래 값으로 되돌리고 실제로 돌아왔는지 다시 읽어 확인합니다. 결과는 `DEVICE-RESTORE` 항목으로 보고하며, 복원 실패는 실패로 처리합니다. IME·오류 대화상자 설정 변경은 전용 에뮬레이터에서만 허용합니다.
+- **전용 AVD:** QA AVD는 `.qa-local/avd`(`ANDROID_AVD_HOME`)에만 만들고 소유 표식 파일을 남깁니다. 표식이 없거나, 다른 경로를 가리키거나, AVD 폴더·home이 심볼릭 링크/junction이면 사용하지 않습니다. 실행 중에는 잠금 파일(`.qa-lock`)로 동시 실행을 막고, 같은 AVD가 이미 실행 중이면 시작하지 않습니다. 사용자의 `~/.android/avd`는 목록에도 나타나지 않습니다. 5554가 아닌 빈 포트에서 실행하며 직접 시작한 에뮬레이터만 종료합니다.
+- **기기 상태 복원:** 원래 값을 읽지 못한 설정은 바꾸지 않습니다(다크 모드를 모르면 현재 테마로 한 번만 실행하고 `REG-THEME`을 미실행 처리, 네트워크 상태를 하나라도 모르면 오프라인 검증을 하지 않음). 바꾼 설정은 항목별로 따로 되돌리고 실제로 돌아왔는지 다시 읽어 확인합니다. 결과는 `DEVICE-RESTORE` 항목으로 보고하며, 복원 실패는 실패로 처리합니다. IME·오류 대화상자 설정 변경은 전용 에뮬레이터에서만 허용합니다.
 - **개인정보:**
   - Logcat·`dumpsys` 원문은 `adb.log`에 남기지 않습니다. 테스트별 Logcat 파일에는 `AJNotes*`·`TestRunner` 태그와 QA 패키지의 크래시 블록만 남깁니다.
   - 기기 시리얼·무선 ADB 주소·UDID·페어링 코드·IPv4·사용자 홈 경로는 모든 로그와 보고서에서 가립니다. 에뮬레이터·Appium·Gradle 로그도 보고서 작성 전에 일괄 처리합니다.
-  - 스크린샷과 Appium page source는 화면이 잠겨 있지 않고 QA 앱이 맨 앞에 있을 때만 수집합니다. 아니면 수집하지 않고 산출물 오류로 기록합니다.
+  - 실기기에서는 스크린샷·Appium page source·앱 내부 캡처를 기본으로 수집하지 않습니다. `-AllowDeviceScreenshots`를 준 경우에도 화면이 잠겨 있지 않고 QA 앱이 맨 앞에 있을 때만 수집합니다. 전용 에뮬레이터는 항상 수집합니다.
+  - 에뮬레이터·Appium의 백그라운드 출력은 파이프로 받아 한 줄씩 가린 뒤에만 파일에 씁니다. 강제 종료돼도 원문이 남지 않습니다. 콘솔 요약도 같은 방식으로 가립니다(IPv4·IPv6·MAC 포함).
+  - 기기 내 임시 스크린샷 파일명은 실행 ID와 테스트 ID로 구분합니다.
   - 실기기에서는 `sharedMediaCapture=false`를 넘겨 공유 사진 폴더에 아무것도 쓰지 않으며, 사진 폴더를 지우지도 않습니다. Play 캡처 테스트는 에뮬레이터 전용입니다.
   - 결과물은 Git 제외 폴더 `.qa-local/`에만 저장합니다.
 - **모델 다운로드:** `-AllowModelDownload`를 줄 때만 `allowModelDownload=true`를 전달합니다. 오프라인 검증에는 Python과 Kotlin 양쪽에서 함께 쓰는 것을 막습니다.
@@ -109,10 +111,10 @@ Remove-Item Env:QA_ADB_PAIRING_CODE
 | 가상 응답 | `SimulatedAiResponseQaTest`: 한국어 교정 수락, 숫자·URL·이모지·이름 보존, 요약 사실 검사, 빈/과대/답변형 응답 거부, 명시적 승인·실행 취소·저장 전 디스크 불변, 늦은·중복·이전 응답 무시, 미지원 기기 NotReady | `ai-simulated` |
 | 입력 가드 | 기존 `AndroidLocalNoteAiTest` | `instrumented` |
 | 실제 추론 | `AiRealModelQaTest`(지연 시간·PSS 측정) + 기존 `AndroidLocalNoteAiSmokeTest`, 모델 READY일 때만. 추론 완료(inference)·검증기 수락/거부(validation)·품질(quality=UNVERIFIED)을 따로 기록 | `ai-real` |
-| 오프라인 | 비행기 모드·Wi-Fi·모바일 데이터를 끄고 IP·DNS ping이 실패하는 것을 확인한 뒤 실제 추론 재실행 (USB 연결만, 무선 ADB는 미실행 처리) | `ai-real` |
+| 오프라인 | 원래 상태 3가지를 모두 읽은 경우에만 비행기 모드 켜기·Wi-Fi·모바일 데이터 끄기 → 설정값 재확인, 기본 경로(`ip route get`) 없음, IP·DNS ping 실패를 모두 확인한 뒤 실제 추론 재실행. 확인 실패는 오프라인으로 보지 않음. USB 연결만 | `ai-real` |
 | 사람 확인 | 응답 품질(AI-QUALITY), A2, A5, A8, A10, A12 | `manual` (항상 건너뜀으로 표시) |
 
-모든 AI 로그 줄에는 `run=<runId> test=<testId>`가 붙고, 측정값은 같은 실행·같은 테스트의 줄만 연결합니다. 에뮬레이터에는 AICore가 없으므로 실제 추론 항목은 사유와 함께 `skipped`로 기록됩니다. `ai-simulated` 결과는 앱 쪽 안전 장치 검증일 뿐 모델 품질과 무관하며, 보고서는 두 모드를 별도로 집계합니다.
+모든 AI 로그 줄에는 `mode=<probe|ai-simulated|ai-real> run=<runId> test=<testId>`가 붙고, 측정값은 실행·테스트·모드가 모두 같은 줄만 연결합니다. 실제 모델 테스트가 통과했어도 해당 로그가 없으면 미실행(종료 코드 7)으로 처리합니다. 에뮬레이터에는 AICore가 없으므로 실제 추론 항목은 사유와 함께 `skipped`로 기록됩니다. `ai-simulated` 결과는 앱 쪽 안전 장치 검증일 뿐 모델 품질과 무관하며, 보고서는 두 모드를 별도로 집계합니다.
 
 ## 5. 보고서
 
@@ -130,7 +132,7 @@ Remove-Item Env:QA_ADB_PAIRING_CODE
 
 ## 6. iOS
 
-Windows에서는 Xcode·iOS Simulator를 실행하지 않습니다. iPhone 실기기 검증은 PR #52(`feat/windows-ios-debug`)의 `ios-device-test.ps1`(서명된 Debug IPA 설치, RemoteXPC 터널, Appium XCUITest Smoke)을 그대로 사용합니다. 이 브랜치에는 PR #52가 아직 병합되지 않아 `-Target iOS`는 현재 `IOS-TOOLS: not_run`으로 끝납니다. 병합 후에는 Tunnel·Server 창을 띄운 상태에서 `run-qa.ps1 -Target iOS -Udid … -IosVersion …`이 Smoke를 실행하고 `result.json`을 보고서로 변환합니다.
+Windows에서는 Xcode·iOS Simulator를 실행하지 않습니다. iPhone Smoke는 명령 종료 코드 0과 `result.json`의 `passed=true`가 모두 맞아야 통과합니다. iPhone 실기기 검증은 PR #52(`feat/windows-ios-debug`)의 `ios-device-test.ps1`(서명된 Debug IPA 설치, RemoteXPC 터널, Appium XCUITest Smoke)을 그대로 사용합니다. 이 브랜치에는 PR #52가 아직 병합되지 않아 `-Target iOS`는 현재 `IOS-TOOLS: not_run`으로 끝납니다. 병합 후에는 Tunnel·Server 창을 띄운 상태에서 `run-qa.ps1 -Target iOS -Udid … -IosVersion …`이 Smoke를 실행하고 `result.json`을 보고서로 변환합니다.
 
 - iPhone 13 mini는 Apple Intelligence 대상이 아니므로 AI는 `unavailable`이 정상이며, 앱 기능이 모두 동작하는지 사람이 확인합니다(I3).
 - Siri·App Intents(I7–I9), 다크 모드(I11)는 `manual` 항목입니다.

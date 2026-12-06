@@ -1,6 +1,9 @@
 """What each existing test proves, and which requirement it covers. Used for 'expected' text and coverage."""
 from __future__ import annotations
 
+import re
+from pathlib import Path
+
 APP_RUNNER = 'com.stillnotes.app.qa.test/androidx.test.runner.AndroidJUnitRunner'
 AILAB_RUNNER = 'com.stillnotes.app.ailab.test/androidx.test.runner.AndroidJUnitRunner'
 UI_CLASS = 'com.stillnotes.app.NotesUiTest'
@@ -144,3 +147,24 @@ SOURCE_FILES = {
     REAL_CLASS: 'androidAiLab/src/androidTest/java/com/stillnotes/app/ailab/AiRealModelQaTest.kt',
     SMOKE_CLASS: 'androidAiLab/src/androidTest/java/com/stillnotes/app/ailab/AndroidLocalNoteAiSmokeTest.kt',
 }
+
+
+_TOP_CLASS = re.compile(r'^(?:internal\s+)?class\s+(\w+)', re.MULTILINE)
+_TEST_FUN = re.compile(r'@Test\s+(?:@\w+(?:\([^)]*\))?\s+)*fun\s+(`[^`]+`|\w+)')
+
+
+def shared_test_ids(mobile: Path) -> set[str]:
+    """`Class.method` for every @Test in mobile/shared/src/commonTest (the 130 KMP unit tests)."""
+    ids = set()
+    for file in sorted((mobile / 'shared' / 'src' / 'commonTest').rglob('*.kt')):
+        source = file.read_text(encoding='utf-8')
+        top = _TOP_CLASS.findall(source)
+        owner = top[0] if top else file.stem
+        ids.update(f'{owner}.{name.strip("`")}' for name in _TEST_FUN.findall(source))
+    return ids
+
+
+def junit_test_id(class_name: str, name: str) -> str:
+    """Normalise a Gradle JUnit result to `Class.method` (drops packages, `()` and `[target]` suffixes)."""
+    method = re.sub(r'\[[^\]]*\]$', '', name).removesuffix('()').strip()
+    return f'{class_name.rsplit(".", 1)[-1]}.{method}'

@@ -160,9 +160,16 @@ class Adb:
         raise proc.CommandTimeout(['adb', 'wait boot'], timeout)
 
     # ------------------------------------------------------------------ packages
+    def installed_state(self, package: str) -> bool | None:
+        """True/False when the package manager answered, None when it could not be asked."""
+        result = self.run('shell', f'pm list packages {package}; echo rc=$?', timeout=30, check=False)
+        lines = [line.strip() for line in result.output.splitlines()]
+        if not result.ok or 'rc=0' not in lines or any('Exception' in line or 'Error' in line for line in lines):
+            return None
+        return f'package:{package}' in lines
+
     def is_installed(self, package: str) -> bool:
-        output = self.shell(f'pm list packages {package}', timeout=30, check=False)
-        return any(line.strip() == f'package:{package}' for line in output.splitlines())
+        return self.installed_state(package) is True
 
     def package_version(self, package: str) -> str | None:
         output = self.shell(f'dumpsys package {package}', timeout=30, check=False)
@@ -175,9 +182,11 @@ class Adb:
         self.run('install', '-r', '-t', str(apk), timeout=300)
         self._verified_runners.clear()
 
-    def uninstall(self, package: str) -> None:
+    def uninstall(self, package: str) -> bool:
+        """Returns True only when adb reports Success and the package is really gone."""
         require_mutable(package)
-        self.run('uninstall', package, timeout=120, check=False)
+        result = self.run('uninstall', package, timeout=120, check=False)
+        return result.ok and 'Success' in result.output and self.installed_state(package) is False
 
     def verify_runner(self, runner: str) -> str:
         """Check on the device that the runner exists and instruments an isolated QA package."""
@@ -225,9 +234,12 @@ class Adb:
     def foreground_package(self) -> str | None:
         return parse_foreground(self.shell('dumpsys window', timeout=30, check=False))
 
-    def screenshot(self, destination: Path) -> Path:
+    def screenshot(self, destination: Path, tag: str = 'shot') -> Path:
+        """tag makes the on-device temp file unique per run and test, so parallel runs never share it."""
+        if not re.fullmatch(r'[\w.-]{1,120}', tag):
+            raise UnsafeArguments(f'Unsafe screenshot tag {tag!r}')
         destination.parent.mkdir(parents=True, exist_ok=True)
-        remote = '/data/local/tmp/ajnotes-qa-shot.png'
+        remote = f'/data/local/tmp/ajnotes-qa-{tag}.png'
         self.shell(f'screencap -p {remote}', timeout=30)
         self.run('pull', remote, str(destination), timeout=60)
         self.shell(f'rm -f {remote}', timeout=20, check=False)
@@ -268,13 +280,28 @@ class Adb:
     def set_mobile_data(self, enabled: bool) -> None:
         self.shell(f'svc data {"enable" if enabled else "disable"}', timeout=30)
 
-    def network_reachable(self) -> bool:
-        """True if the device can reach the internet by IP or DNS (airplane mode may keep Wi-Fi on)."""
+    def network_reachable(self) -> bool | None:
+        """True if the internet answers by IP or DNS; None when the check itself could not run."""
+        answered = False
         for target in ('8.8.8.8', 'connectivitycheck.gstatic.com'):
             output = self.shell(f'ping -c 1 -W 3 {target} >/dev/null 2>&1; echo rc=$?', timeout=30, check=False)
-            if 'rc=0' in output:
+            match = re.search(r'rc=(\d+)', output)
+            if not match:
+                continue
+            answered = True
+            if match.group(1) == '0':
                 return True
-        return False
+        return False if answered else None
+
+    def has_default_route(self) -> bool | None:
+        """Whether the kernel still has a route to the internet; None when undeterminable."""
+        output = self.shell('ip route get 8.8.8.8 2>&1; echo rc=$?', timeout=30, check=False)
+        match = re.search(r'rc=(\d+)', output)
+        if not match:
+            return None
+        if match.group(1) != '0' or 'unreachable' in output.lower():
+            return False
+        return True if (' via ' in output or ' dev ' in output) else None
 
     def night_mode(self) -> str:
         return self.shell('cmd uimode night', timeout=20, check=False).strip()

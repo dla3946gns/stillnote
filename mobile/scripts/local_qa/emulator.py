@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import datetime as dt
 import json
+import os
 import socket
 import subprocess
 import time
@@ -43,8 +44,31 @@ def avd_dir(home: Path, name: str = QA_AVD_NAME) -> Path:
     return home / f'{name}.avd'
 
 
+def is_link(path: Path) -> bool:
+    """Symbolic link or (on Windows) a directory junction."""
+    junction = getattr(path, 'is_junction', None)   # Python 3.12+
+    if path.is_symlink() or bool(junction and junction()):
+        return True
+    # Older Pythons do not see junctions: the last path component must resolve to itself.
+    expected = os.path.join(os.path.realpath(path.parent), path.name)
+    return path.exists() and os.path.normcase(os.path.realpath(path)) != os.path.normcase(expected)
+
+
+def check_real_location(home: Path, name: str = QA_AVD_NAME) -> None:
+    """The AVD home and the AVD folder must be real folders, and the AVD must really sit inside the home."""
+    directory = avd_dir(home, name)
+    for path in (home, directory):
+        if is_link(path):
+            raise EmulatorError(f'{path} is a symbolic link or junction; refusing to use it as the QA AVD')
+    real_home = os.path.normcase(os.path.realpath(home))
+    real_dir = os.path.normcase(os.path.realpath(directory))
+    if os.path.commonpath([real_home, real_dir]) != real_home:
+        raise EmulatorError(f'{directory} resolves outside the QA AVD home')
+
+
 def check_ownership(home: Path, name: str = QA_AVD_NAME) -> None:
     """Raise unless the AVD in `home` was created by this automation and points inside `home`."""
+    check_real_location(home, name)
     directory = avd_dir(home, name)
     marker = directory / MARKER
     if not marker.is_file():
@@ -55,10 +79,12 @@ def check_ownership(home: Path, name: str = QA_AVD_NAME) -> None:
         raise EmulatorError(f'{marker} does not belong to {OWNER}/{name}')
     ini = home / f'{name}.ini'
     if ini.is_file():
+        if is_link(ini):
+            raise EmulatorError(f'{ini} is a link; refusing to use it')
         for line in ini.read_text(encoding='utf-8', errors='replace').splitlines():
             if line.startswith('path='):
-                target = Path(line.split('=', 1)[1].strip()).resolve()
-                if target != directory.resolve():
+                target = os.path.normcase(os.path.realpath(line.split('=', 1)[1].strip()))
+                if target != os.path.normcase(os.path.realpath(directory)):
                     raise EmulatorError(f'{ini} points outside the QA AVD home ({target})')
 
 
@@ -67,6 +93,8 @@ def ensure_avd(sdk: Sdk, home: Path, name: str = QA_AVD_NAME, image: str | None 
     """Return 'reused' or 'created'. Never uses --force and never touches other AVD homes."""
     image = image or system_image()
     home.mkdir(parents=True, exist_ok=True)
+    if is_link(home):
+        raise EmulatorError(f'{home} is a symbolic link or junction; refusing to use it as the QA AVD home')
     if avd_dir(home, name).exists() or (home / f'{name}.ini').exists():
         check_ownership(home, name)
         if name not in list_avds(sdk, home):
@@ -91,19 +119,55 @@ def ensure_avd(sdk: Sdk, home: Path, name: str = QA_AVD_NAME, image: str | None 
     return 'created'
 
 
+class AvdLock:
+    """Exclusive lock so two QA runs never boot the same AVD (created atomically with O_EXCL)."""
+
+    def __init__(self, home: Path, name: str, owner: str):
+        self.path = home / f'{name}.qa-lock'
+        try:
+            descriptor = os.open(self.path, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+        except FileExistsError:
+            raise EmulatorError(f'Another QA run is using {name} ({self.path}). If no run is active, delete that '
+                                'file and retry.') from None
+        with os.fdopen(descriptor, 'w', encoding='utf-8') as stream:
+            json.dump({'owner': owner, 'pid': os.getpid()}, stream)
+
+    def release(self) -> None:
+        try:
+            self.path.unlink()
+        except FileNotFoundError:
+            pass
+
+
 class RunningEmulator:
-    def __init__(self, process: subprocess.Popen, serial: str):
-        self.process, self.serial = process, serial
+    def __init__(self, process: subprocess.Popen, serial: str, lock: AvdLock | None = None):
+        self.process, self.serial, self.lock = process, serial, lock
 
     def stop(self, adb: Adb, timeout: float = 60) -> None:
-        if self.process.poll() is not None:
-            return
         try:
-            adb.run('emu', 'kill', timeout=30, check=False)
-            self.process.wait(timeout=timeout)
-        except (subprocess.TimeoutExpired, proc.CommandTimeout):
-            self.process.kill()
-            self.process.wait(timeout=30)
+            if self.process.poll() is not None:
+                return
+            try:
+                adb.run('emu', 'kill', timeout=30, check=False)
+                self.process.wait(timeout=timeout)
+            except (subprocess.TimeoutExpired, proc.CommandTimeout):
+                self.process.kill()
+                self.process.wait(timeout=30)
+        finally:
+            if self.lock:
+                self.lock.release()
+
+
+def running_avd_serials(adb_exe: str, name: str) -> list[str]:
+    """Serials of emulators already running this AVD (started by anyone)."""
+    probe = Adb(adb_exe)
+    serials = []
+    for device in probe.devices():
+        if device.is_emulator and device.state == 'device':
+            output = Adb(adb_exe, device.serial).run('emu', 'avd', 'name', timeout=20, check=False).output
+            if output.strip().splitlines()[:1] == [name]:
+                serials.append(device.serial)
+    return serials
 
 
 def start(sdk: Sdk, adb_exe: str, *, home: Path, name: str = QA_AVD_NAME, headless: bool, log: Path,
@@ -111,14 +175,25 @@ def start(sdk: Sdk, adb_exe: str, *, home: Path, name: str = QA_AVD_NAME, headle
     if not sdk.emulator:
         raise EmulatorError('Android Emulator not installed')
     check_ownership(home, name)
-    port = free_port_pair()
+    lock = AvdLock(home, name, owner=str(log.parent.parent.name))
+    try:
+        if running_avd_serials(adb_exe, name):
+            raise EmulatorError(f'{name} is already running; stop it before starting a QA run')
+        port = free_port_pair()
+    except BaseException:
+        lock.release()
+        raise
     serial = f'emulator-{port}'
     command = [sdk.emulator, '-avd', name, '-port', str(port), '-no-snapshot-save', '-no-boot-anim',
                '-no-audio', '-gpu', 'swiftshader_indirect', '-netdelay', 'none', '-netspeed', 'full']
     if headless:
         command.append('-no-window')
-    process = proc.start_background(command, log, env=avd_env(home))
-    emulator = RunningEmulator(process, serial)
+    try:
+        process = proc.start_background(command, log, env=avd_env(home))
+    except BaseException:
+        lock.release()
+        raise
+    emulator = RunningEmulator(process, serial, lock)
     adb = Adb(adb_exe, serial, log)
     try:
         deadline = time.monotonic() + boot_timeout

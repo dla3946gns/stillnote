@@ -57,6 +57,11 @@ class FakeAdb(Adb):
         self.online_in_airplane = False
         self.restore_breaks_wifi = False
         self.night = 'auto'
+        self.pm_broken = False
+        self.airplane_toggle_fails = False
+        self.unreadable: set[str] = set()             # settings keys that read back as 'null'
+        self.uninstall_fails: set[str] = set()
+        self.route_output = None                      # None: derived from network state
         self.locked = False
         self.foreground: str | None = None           # None: follows the last `am start`
         self._last: dict[str, str] = {}
@@ -85,12 +90,19 @@ class FakeAdb(Adb):
         elif args[:1] == ('install',):
             pass
         elif args[:1] == ('uninstall',):
-            self.installed_packages.discard(args[1])
+            if args[1] in self.uninstall_fails:
+                out = 'Failure [DELETE_FAILED_INTERNAL_ERROR]'
+            else:
+                self.installed_packages.discard(args[1])
+                out = 'Success'
         elif text == 'shell pm list instrumentation':
             out = '\n'.join(f'instrumentation:{r} (target={t})' for r, t in self.runner_targets.items())
         elif text.startswith('shell pm list packages '):
-            package = text.rsplit(' ', 1)[1]
-            out = f'package:{package}' if package in self.installed_packages else ''
+            package = text.split()[4].rstrip(';')
+            if self.pm_broken:
+                out = 'Error: Could not access the Package Manager.\nrc=255'
+            else:
+                out = (f'package:{package}\n' if package in self.installed_packages else '') + 'rc=0'
         elif text.startswith('shell am instrument'):
             out, code = self._instrument(text, timeout)
         elif text.startswith('shell am start -W -n '):
@@ -99,19 +111,26 @@ class FakeAdb(Adb):
             front = self.foreground if self.foreground is not None else getattr(self, '_started', 'com.android.launcher')
             out = (f'isKeyguardShowing={"true" if self.locked else "false"}\n'
                    f'  mCurrentFocus=Window{{1a2b u0 {front}/{front}.MainActivity}}')
-        elif text == 'shell settings get global airplane_mode_on':
-            out = self.airplane
-        elif text == 'shell settings get global wifi_on':
-            out = self.wifi
-        elif text == 'shell settings get global mobile_data':
-            out = self.data
+        elif text.startswith('shell settings get global '):
+            key = text.rsplit(' ', 1)[1]
+            values = {'airplane_mode_on': self.airplane, 'wifi_on': self.wifi, 'mobile_data': self.data}
+            out = 'null' if key in self.unreadable else values.get(key, 'null')
         elif text.startswith('shell cmd connectivity airplane-mode'):
+            if self.airplane_toggle_fails:
+                return proc.Completed(list(args), 1, 'Error: airplane mode is restricted', 0.01)
             self.airplane = '1' if 'enable' in text else '0'
+        elif args[:3] == ('emu', 'avd', 'name'):
+            out = getattr(self, 'avd_name', 'Pixel_8_API_35') + '\nOK'
         elif text.startswith('shell svc wifi'):
             enable = 'enable' in text
             self.wifi = '0' if (enable and self.restore_breaks_wifi) else ('1' if enable else '0')
         elif text.startswith('shell svc data'):
             self.data = '1' if 'enable' in text else '0'
+        elif text.startswith('shell ip route get'):
+            offline = self.airplane == '1' and self.wifi == '0' and self.data == '0'
+            out = self.route_output if self.route_output is not None else (
+                'RTNETLINK answers: Network is unreachable\nrc=2' if offline and not self.online_in_airplane
+                else '8.8.8.8 via 192.168.0.1 dev wlan0 src 192.168.0.5\nrc=0')
         elif text.startswith('shell ping'):
             offline = self.airplane == '1' and self.wifi == '0' and self.data == '0'
             out = 'rc=1' if offline and not self.online_in_airplane else 'rc=0'

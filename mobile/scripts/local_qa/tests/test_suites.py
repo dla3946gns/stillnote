@@ -281,7 +281,7 @@ class InstrumentedRunTests(unittest.TestCase):
         self.assertEqual(by_id(session)['REG-STAGE'].failure_kind, Failure.DEVICE)
 
     def test_screenshot_failure_is_artifact_error(self):
-        session = make_session('Device')
+        session = make_session('Device', allow_device_screenshots=True)
         adb = FakeAdb('R5CT123', tests={FAKE_CLASS: {'a': 'passed'}})
         adb.screenshot_fails = True
         suites.run_class(session, handle(adb, False), catalog.APP_RUNNER, FAKE_CLASS, prefix='X', suite='s',
@@ -290,10 +290,10 @@ class InstrumentedRunTests(unittest.TestCase):
         self.assertEqual(exit_code(session), ExitCode.ARTIFACT)
 
     def _screencaps(self, adb):
-        return [c for c in adb.calls if c[:2] == ('shell', 'screencap -p /data/local/tmp/ajnotes-qa-shot.png')]
+        return [c for c in adb.calls if c[0] == 'shell' and c[1].startswith('screencap -p /data/local/tmp/ajnotes-qa-')]
 
     def test_locked_screen_is_never_captured(self):
-        session = make_session('Device')
+        session = make_session('Device', allow_device_screenshots=True)
         adb = FakeAdb('R5CT123', tests={FAKE_CLASS: {'a': 'passed'}})
         adb.locked = True
         case = suites.run_class(session, handle(adb, False), catalog.APP_RUNNER, FAKE_CLASS, prefix='X', suite='s',
@@ -302,7 +302,7 @@ class InstrumentedRunTests(unittest.TestCase):
         self.assertEqual(self._screencaps(adb), [])
 
     def test_other_foreground_app_is_never_captured(self):
-        session = make_session('Device')
+        session = make_session('Device', allow_device_screenshots=True)
         adb = FakeAdb('R5CT123', tests={FAKE_CLASS: {'a': 'passed'}})
         adb.foreground = 'com.kakao.talk'
         case = suites.run_class(session, handle(adb, False), catalog.APP_RUNNER, FAKE_CLASS, prefix='X', suite='s',
@@ -312,7 +312,7 @@ class InstrumentedRunTests(unittest.TestCase):
         self.assertTrue(any('foreground is com.kakao.talk' in e for e in session.recorder.artifact_errors))
 
     def test_qa_app_in_front_is_captured(self):
-        session = make_session('Device')
+        session = make_session('Device', allow_device_screenshots=True)
         adb = FakeAdb('R5CT123', tests={FAKE_CLASS: {'a': 'passed'}})
         case = suites.run_class(session, handle(adb, False), catalog.APP_RUNNER, FAKE_CLASS, prefix='X', suite='s',
                                 mode=Mode.INSTRUMENTED)[0]
@@ -355,9 +355,9 @@ class InstrumentedRunTests(unittest.TestCase):
 def ai_events(status, outcome='SUCCESS', inference='COMPLETED', validation='ACCEPTED'):
     line = '12-06 10:00:00.000  1  2 I AJNotesAiQA: '
     return {
-        catalog.PROBE_CLASS: [line + f'capability run={{run}} test={{test}} op=PROOFREAD status={status} ms=30',
-                              line + f'capability run={{run}} test={{test}} op=SUMMARIZE status={status} ms=30'],
-        catalog.REAL_CLASS: [line + 'real run={run} test={test} op=PROOFREAD case=proofread-korean '
+        catalog.PROBE_CLASS: [line + f'capability mode=probe run={{run}} test={{test}} op=PROOFREAD status={status} ms=30',
+                              line + f'capability mode=probe run={{run}} test={{test}} op=SUMMARIZE status={status} ms=30'],
+        catalog.REAL_CLASS: [line + 'real mode=ai-real run={run} test={test} op=PROOFREAD case=proofread-korean '
                              f'inference={inference} validation={validation} quality=UNVERIFIED outcome={outcome} '
                              'ms=812 pss_kib_before=100 pss_kib_after=120 offline=false'],
     }
@@ -386,12 +386,12 @@ class AiSuiteTests(unittest.TestCase):
     def test_capability_from_another_test_is_ignored(self):
         session = make_session()
         adb = FakeAdb(tests=all_tests())
-        adb.events = {catalog.PROBE_CLASS: ['12-06 10:00:00.000  1  2 I AJNotesAiQA: capability run=run-1 '
+        adb.events = {catalog.PROBE_CLASS: ['12-06 10:00:00.000  1  2 I AJNotesAiQA: capability mode=probe run=run-1 '
                                             'test=SOMETHING-ELSE op=PROOFREAD status=READY ms=1']}
         probe = suites.run_class(session, handle(adb), catalog.AILAB_RUNNER, catalog.PROBE_CLASS, prefix='AI-CAP',
                                  suite='s', mode=Mode.PROBE)
         self.assertEqual(suites.capability_from(probe, 'run-1'), {})
-        adb.events = {catalog.PROBE_CLASS: ['12-06 10:00:00.000  1  2 I AJNotesAiQA: capability run=old-run '
+        adb.events = {catalog.PROBE_CLASS: ['12-06 10:00:00.000  1  2 I AJNotesAiQA: capability mode=probe run=old-run '
                                             'test={test} op=PROOFREAD status=READY ms=1']}
         later = make_session()
         probe = suites.run_class(later, handle(adb), catalog.AILAB_RUNNER, catalog.PROBE_CLASS, prefix='AI-CAP',
@@ -469,7 +469,7 @@ class AiSuiteTests(unittest.TestCase):
         suites.cleanup(session, handle(adb, False), restore)
         result = by_id(session)['DEVICE-RESTORE']
         self.assertEqual(result.status, Status.FAILED)
-        self.assertIn('Wi-Fi not restored', result.failure_reason)
+        self.assertIn('wifi not restored', result.failure_reason)
 
 
 class BuildAndDeviceStageTests(unittest.TestCase):
@@ -539,7 +539,11 @@ class BuildAndDeviceStageTests(unittest.TestCase):
 
 
 class UnitSuiteTests(unittest.TestCase):
-    def _xml(self, session, count):
+    def _xml(self, session, count, sources=None):
+        source_dir = session.mobile / 'shared/src/commonTest/kotlin'
+        source_dir.mkdir(parents=True, exist_ok=True)
+        tests = ''.join(f'    @Test fun t{i}() {{}}\n' for i in range(130 if sources is None else sources))
+        (source_dir / 'T.kt').write_text(f'class T {{\n{tests}}}\n', encoding='utf-8')
         directory = session.mobile / 'shared/build/test-results/testAndroidHostTest'
         directory.mkdir(parents=True)
         cases = ''.join(f'<testcase classname="com.stillnote.shared.T" name="t{i}" time="0.01"/>' for i in range(count))
@@ -560,7 +564,22 @@ class UnitSuiteTests(unittest.TestCase):
                                                                                proc.Completed([], 0, '', 1))[1]):
             suites.run_unit(session)
         self.assertEqual(by_id(session)['UNIT-COUNT-shared'].status, Status.PASSED)
+        self.assertEqual(by_id(session)['UNIT-IDS-shared'].status, Status.PASSED)
         self.assertEqual(exit_code(session), ExitCode.PASS)
+
+    def test_renamed_or_missing_test_ids_fail_even_when_count_is_met(self):
+        session = make_session('Host', 'Unit')
+
+        def gradle(*a, **k):
+            self._xml(session, 131, sources=132)   # 131 ran, but the source declares 132
+            return proc.Completed([], 0, '', 1)
+
+        with mock.patch.object(suites, 'gradle', side_effect=gradle):
+            suites.run_unit(session)
+        cases = by_id(session)
+        self.assertEqual(cases['UNIT-COUNT-shared'].status, Status.PASSED)
+        self.assertEqual(cases['UNIT-IDS-shared'].status, Status.FAILED)
+        self.assertIn('T.t131', cases['UNIT-IDS-shared'].failure_reason)
 
     def test_compile_error_without_xml_is_build_failure(self):
         session = make_session('Host', 'Unit')

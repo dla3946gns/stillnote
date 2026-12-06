@@ -79,8 +79,8 @@ def finish(recorder: Recorder, output: Path) -> int:
           f"skipped={counts['skipped']} total={counts['total']}")
     for case in recorder.cases:
         if case.status in (Status.FAILED, Status.NOT_RUN):
-            print(f'  [{case.status.value}] {case.id}: {case.failure_reason}')
-    print(f'Reports: {output}')
+            print(proc.redact(f'  [{case.status.value}] {case.id}: {case.failure_reason}'))
+    print(proc.redact(f'Reports: {output}'))
     return document['exitCode']
 
 
@@ -92,7 +92,7 @@ def cmd_doctor(args: argparse.Namespace) -> int:
     else:
         for check in checks:
             mark = 'OK ' if check.ok else ('-- ' if check.optional else 'NO ')
-            print(f'[{mark}] {check.name}: {scrub_path(check.detail)}')
+            print(proc.redact(f'[{mark}] {check.name}: {scrub_path(check.detail)}'))
             if not check.ok and check.fix:
                 print(f'       fix: {check.fix}' + ('  (administrator rights required)' if check.needs_admin else ''))
     required_missing = [c for c in checks if not c.ok and not c.optional]
@@ -107,10 +107,10 @@ def cmd_setup(args: argparse.Namespace) -> int:
                                 cmdline_tools_sha256=args.cmdline_tools_sha256,
                                 with_system_image=not args.no_system_image)
     except (proc.ToolMissing, OSError, ValueError, RuntimeError, proc.CommandTimeout) as error:
-        print(f'Setup failed: {error}', file=sys.stderr)
+        print(proc.redact(f'Setup failed: {error}'), file=sys.stderr)
         return int(ExitCode.ENVIRONMENT)
     for action in actions:
-        print(f'- {scrub_path(action)}')
+        print(proc.redact(f'- {scrub_path(action)}'))
     return cmd_doctor(argparse.Namespace(json=False))
 
 
@@ -121,7 +121,7 @@ def cmd_run(args: argparse.Namespace) -> int:
         serial=args.serial, connect=args.connect, pair=args.pair, allow_model_download=args.allow_model_download,
         headless=args.headless, keep_emulator=args.keep_emulator, keep_apps=args.keep_apps,
         skip_build=args.skip_build, skip_appium=args.skip_appium, strict=args.strict,
-        allow_qa_app_replace=args.allow_qa_app_replace,
+        allow_qa_app_replace=args.allow_qa_app_replace, allow_device_screenshots=args.allow_device_screenshots,
         build_timeout=args.build_timeout, test_timeout=args.test_timeout, boot_timeout=args.boot_timeout)
     try:
         suites.validate(options)
@@ -216,6 +216,7 @@ def build_parser() -> argparse.ArgumentParser:
     run.add_argument('--pair', help='host:port for wireless pairing; code from QA_ADB_PAIRING_CODE')
     run.add_argument('--allow-model-download', action='store_true')
     run.add_argument('--allow-qa-app-replace', action='store_true')
+    run.add_argument('--allow-device-screenshots', action='store_true')
     run.add_argument('--headless', action='store_true')
     run.add_argument('--keep-emulator', action='store_true')
     run.add_argument('--keep-apps', action='store_true')

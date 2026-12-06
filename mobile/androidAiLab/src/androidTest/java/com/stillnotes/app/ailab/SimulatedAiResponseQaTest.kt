@@ -65,7 +65,7 @@ class SimulatedAiResponseQaTest {
 
     private fun log(case: String, outcome: String) {
         val arguments = InstrumentationRegistry.getArguments()
-        Log.i(TAG, "simulated run=${arguments.getString("qaRunId") ?: "none"} " +
+        Log.i(TAG, "simulated mode=ai-simulated run=${arguments.getString("qaRunId") ?: "none"} " +
             "test=${arguments.getString("qaTestId") ?: "none"} case=$case outcome=$outcome")
     }
 

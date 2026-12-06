@@ -17,7 +17,7 @@ import urllib.error
 import urllib.request
 import uuid
 
-from . import android_env, proc
+from . import android_env, proc, suites
 from .adb import QA_APP
 from .results import Failure, Mode, TestCase
 
@@ -145,7 +145,9 @@ def run(session, handle) -> None:
 
 
 def capture_allowed(session, handle, driver, case_id: str) -> bool:
-    """Screenshots and page source only while unlocked and the QA app is in front."""
+    """Screenshots and page source only with consent on phones, while unlocked and the QA app is in front."""
+    if not suites.device_captures_allowed(session, handle):
+        return False
     if handle.adb.keyguard_showing():
         session.recorder.artifact_error(f'{case_id}: screen locked; capture skipped for privacy')
         return False

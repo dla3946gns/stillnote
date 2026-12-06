@@ -148,7 +148,8 @@ function ConvertTo-QaRunArguments {
         TestTimeoutSec = '--test-timeout'; BootTimeoutSec = '--boot-timeout'
     }
     $switches = @{
-        AllowModelDownload = '--allow-model-download'; AllowQaAppReplace = '--allow-qa-app-replace'; Headless = '--headless'; KeepEmulator = '--keep-emulator'
+        AllowModelDownload = '--allow-model-download'; AllowQaAppReplace = '--allow-qa-app-replace'
+        AllowDeviceScreenshots = '--allow-device-screenshots'; Headless = '--headless'; KeepEmulator = '--keep-emulator'
         KeepApps = '--keep-apps'; SkipBuild = '--skip-build'; SkipAppium = '--skip-appium'; Strict = '--strict'
     }
     foreach ($key in ($values.Keys | Sort-Object)) {

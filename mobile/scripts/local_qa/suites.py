@@ -13,7 +13,7 @@ from typing import Callable
 
 from . import android_env, apk, catalog, emulator, parsers, proc
 from .adb import (AI_LAB, AI_LAB_TEST, Adb, DeviceError, MUTABLE_PACKAGES, QA_APP, QA_APP_TEST, UnsafeArguments,
-                  UnsafePackage, is_wireless)
+                  UnsafePackage, is_wireless, night_value)
 from .results import Failure, Mode, Recorder, Status, TestCase
 
 TARGETS = ('Emulator', 'Device', 'Host', 'iOS')
@@ -29,6 +29,7 @@ class Options:
     pair: str | None = None
     allow_model_download: bool = False
     allow_qa_app_replace: bool = False
+    allow_device_screenshots: bool = False
     headless: bool = False
     keep_emulator: bool = False
     keep_apps: bool = False
@@ -65,6 +66,8 @@ def validate(options: Options) -> Options:
         raise UsageError('-Serial selects a physical device; use it with -Target Device')
     if options.allow_qa_app_replace and options.target != 'Device':
         raise UsageError('-AllowQaAppReplace only applies to -Target Device')
+    if options.allow_device_screenshots and options.target != 'Device':
+        raise UsageError('-AllowDeviceScreenshots only applies to -Target Device (the QA emulator always captures)')
     for name in ('build_timeout', 'test_timeout', 'boot_timeout'):
         if getattr(options, name) <= 0:
             raise UsageError(f'{name} must be positive')
@@ -256,6 +259,17 @@ def run_unit(session: Session) -> None:
             count.passed(f'{len(shared)}개 실행')
         else:
             count.failed(f'shared 테스트 {len(shared)}개만 실행됨 (최소 {catalog.MIN_SHARED_UNIT_TESTS})')
+        expected_ids = catalog.shared_test_ids(session.mobile)
+        executed_ids = {catalog.junit_test_id(r.class_name, r.name) for r in shared}
+        missing = sorted(expected_ids - executed_ids)
+        ids = session.add(TestCase('UNIT-IDS-shared', '공통 단위 테스트 ID 보존', 'unit', Mode.HOST,
+                                   f'commonTest 소스의 @Test {len(expected_ids)}개가 모두 실행됨'))
+        if not expected_ids:
+            ids.not_run('commonTest 소스에서 테스트를 찾지 못함', Failure.ENVIRONMENT)
+        elif missing:
+            ids.failed(f'{len(missing)}개 미실행: ' + ', '.join(missing[:10]) + (' …' if len(missing) > 10 else ''))
+        else:
+            ids.passed(f'{len(expected_ids)}개 모두 실행')
         if result.returncode != 0 and all(r.status != 'failed' for r in host):
             raise BuildError(f'Gradle exit {result.returncode} without a failing test (compile error?)')
 
@@ -319,7 +333,14 @@ def install_qa_apps(session: Session, handle: DeviceHandle) -> None:
     for package, relative in APKS.items():
         digest = apk.verify(aapt2, session.mobile / relative, package, INSTRUMENTS.get(package))
         session.recorder.context.environment[f'apk.{package}.sha256'] = digest
-    preexisting = {p for p in MUTABLE_PACKAGES if handle.adb.is_installed(p)} if not handle.is_emulator else set()
+    preexisting: set[str] = set()
+    if not handle.is_emulator:
+        for package in MUTABLE_PACKAGES:
+            state = handle.adb.installed_state(package)
+            if state is None:
+                raise DeviceError(f'Could not check whether {package} is installed; refusing to overwrite it')
+            if state:
+                preexisting.add(package)
     if preexisting & {QA_APP, QA_APP_TEST} and not session.options.allow_qa_app_replace:
         raise PreexistingQaApp('com.stillnotes.app.qa is already installed on this device; its notes would be '
                                'cleared by the tests. Back it up or rerun with -AllowQaAppReplace.')
@@ -347,10 +368,15 @@ def cleanup(session: Session, handle: DeviceHandle, restore: list[Callable[[], N
             case.failed('; '.join(session.restore_problems), Failure.DEVICE)
         else:
             case.passed(f'{len(restore)}개 설정 복원 및 확인')
-    if not session.options.keep_apps:
-        for package in (QA_APP_TEST, QA_APP, AI_LAB_TEST, AI_LAB):
-            if package in session.installed:
-                handle.adb.uninstall(package)
+    if not session.options.keep_apps and session.installed:
+        removal = session.add(TestCase('DEVICE-CLEANUP', '이번 실행이 설치한 QA APK 제거', 'device', Mode.PROBE,
+                                       '설치했던 QA 패키지가 모두 제거됨'))
+        left = [p for p in (QA_APP_TEST, QA_APP, AI_LAB_TEST, AI_LAB)
+                if p in session.installed and not handle.adb.uninstall(p)]
+        if left:
+            removal.failed('제거되지 않음: ' + ', '.join(left), Failure.DEVICE)
+        else:
+            removal.passed(f'{len(session.installed)}개 제거 확인')
     if handle.running and not session.options.keep_emulator:
         handle.running.stop(handle.adb)
 
@@ -363,9 +389,21 @@ EVIDENCE_ACTIVITY = {
 _SAFE_ID = re.compile(r'[^A-Za-z0-9_.-]+')
 
 
+def device_captures_allowed(session: Session, handle: DeviceHandle) -> bool:
+    """Screen captures on a physical phone need -AllowDeviceScreenshots; the QA emulator always captures."""
+    if handle.is_emulator or session.options.allow_device_screenshots:
+        return True
+    note = '실기기 스크린샷·page source는 수집하지 않음 (동의 옵션 -AllowDeviceScreenshots 없음)'
+    if note not in session.recorder.notes:
+        session.recorder.notes.append(note)
+    return False
+
+
 def safe_screenshot(session: Session, handle: DeviceHandle, case: TestCase, expected_package: str,
                     name: str) -> bool:
-    """Capture only when unlocked and the isolated QA package is in front (never the owner's screen)."""
+    """Capture only when allowed, unlocked and the isolated QA package is in front (never the owner's screen)."""
+    if not device_captures_allowed(session, handle):
+        return False
     adb = handle.adb
     if adb.keyguard_showing():
         session.recorder.artifact_error(f'{case.id}: screen locked; screenshot skipped for privacy')
@@ -375,7 +413,7 @@ def safe_screenshot(session: Session, handle: DeviceHandle, case: TestCase, expe
         session.recorder.artifact_error(f'{case.id}: foreground is {foreground or "unknown"}, not {expected_package}; '
                                         'screenshot skipped for privacy')
         return False
-    path = adb.screenshot(session.shots / name)
+    path = adb.screenshot(session.shots / name, tag=_SAFE_ID.sub('_', f'{session.run_id}-{case.id}')[:120])
     if not path.is_file() or path.stat().st_size == 0:
         raise DeviceError('screenshot file missing')
     case.screenshots.append(str(path))
@@ -392,6 +430,8 @@ def collect_evidence(session: Session, handle: DeviceHandle, case: TestCase, run
         case.logs.append(str(handle.adb.logcat_since(since, session.logs / f'{safe}.logcat.txt')))
     except Exception as error:
         session.recorder.artifact_error(f'{case.id}: logcat collection failed: {proc.redact(str(error))}')
+    if not device_captures_allowed(session, handle):
+        return
     try:
         if handle.adb.keyguard_showing():
             session.recorder.artifact_error(f'{case.id}: screen locked; screenshot skipped for privacy')
@@ -461,17 +501,17 @@ def run_class(session: Session, handle: DeviceHandle, runner: str, test_class: s
 
 
 def events_for(case: TestCase, run_id: str) -> list[dict[str, str]]:
-    """AI log events emitted by exactly this run and test case."""
+    """AI log events emitted by exactly this run, this test case and this mode (probe/simulated/real)."""
     events = []
     for path in case.logs:
         if path.endswith('.logcat.txt') and Path(path).is_file():
             for event in parsers.parse_ai_log(Path(path).read_text(encoding='utf-8', errors='replace')):
-                if event.get('run') == run_id and event.get('test') == case.id:
+                if event.get('run') == run_id and event.get('test') == case.id and event.get('mode') == case.mode.value:
                     events.append(event)
     return events
 
 
-def attach_log_metrics(cases: list[TestCase], run_id: str) -> None:
+def attach_log_metrics(cases: list[TestCase], run_id: str, require_real_log: bool = False) -> None:
     """Move numbers the tests logged (memory, AI latency, inference/validation state) onto the matching cases."""
     for case in cases:
         for path in case.logs:
@@ -491,6 +531,10 @@ def attach_log_metrics(cases: list[TestCase], run_id: str) -> None:
                               f"quality={event.get('quality', 'UNVERIFIED')}")
         if states and case.status == Status.PASSED:
             case.actual = '; '.join(states)
+        elif require_real_log and case.status == Status.PASSED:
+            # A green test without its inference log proves nothing about the real model.
+            case.not_run('실제 AI 로그(run/test/mode 일치, inference 상태)가 없어 실제 추론을 검증하지 못함',
+                         Failure.COVERAGE)
 
 
 def run_regression(session: Session, handle: DeviceHandle, restore: list[Callable[[], None]]) -> None:
@@ -498,15 +542,24 @@ def run_regression(session: Session, handle: DeviceHandle, restore: list[Callabl
         name: '공유 사진 폴더에 Play 캡처를 저장하므로 실기기에서는 실행하지 않음(에뮬레이터 전용)'
         for name in catalog.EMULATOR_ONLY}
     original = handle.adb.night_mode()
-    restore.append(lambda: handle.adb.restore_night_mode(original))
-    for theme in ('light', 'dark'):
-        handle.adb.set_night_mode(theme == 'dark')
+    themes: tuple[str, ...] = ('light', 'dark')
+    if night_value(original) is None:
+        # Unknown original state: do not touch the setting at all; run once in the current theme.
+        themes = ('current',)
+        session.add(TestCase('REG-THEME', '라이트·다크 모드 전환 회귀', 'regression', Mode.INSTRUMENTED,
+                             '라이트와 다크 모드에서 각각 실행')).not_run(
+            '원래 다크 모드 상태를 읽지 못해 설정을 바꾸지 않음 — 현재 테마에서 한 번만 실행', Failure.COVERAGE)
+    else:
+        restore.append(lambda: handle.adb.restore_night_mode(original))
+    for theme in themes:
+        if theme != 'current':
+            handle.adb.set_night_mode(theme == 'dark')
         for test_class in (catalog.UI_CLASS, catalog.DOC_CLASS):
             cases = run_class(session, handle, catalog.APP_RUNNER, test_class, prefix=f'REG-{theme}',
                               suite=f'regression-{theme}', mode=Mode.INSTRUMENTED, skip=skip)
             attach_log_metrics(cases, session.run_id)
     remote = f'/sdcard/Android/data/{QA_APP}/files/qa'
-    if not handle.adb.pull_dir(remote, session.shots / 'in-app'):
+    if device_captures_allowed(session, handle) and not handle.adb.pull_dir(remote, session.shots / 'in-app'):
         session.recorder.notes.append('In-app keyboard captures were not retrievable (optional).')
     if handle.is_emulator and not handle.adb.pull_dir('/sdcard/Pictures/StillnoteQA', session.shots / 'store'):
         session.recorder.notes.append('Store listing captures were not retrievable.')
@@ -575,7 +628,7 @@ def run_ai(session: Session, handle: DeviceHandle, restore: list[Callable[[], No
         run_class(session, handle, catalog.AILAB_RUNNER, catalog.SMOKE_CLASS, prefix='AI-REAL-SMOKE',
                   suite='ai-real', mode=Mode.AI_REAL, args=args)
         after = handle.adb.pss_kib('com.google.android.aicore')
-        attach_log_metrics(real, session.run_id)
+        attach_log_metrics(real, session.run_id, require_real_log=True)
         memory = session.add(TestCase('AI-REAL-aicore-memory', 'AICore 프로세스 메모리', 'ai-real', Mode.PROBE,
                                       '실제 추론 전후 AICore PSS 측정'))
         memory.metrics.update({'aicore_pss_kib_before': before or -1, 'aicore_pss_kib_after': after or -1})
@@ -584,6 +637,11 @@ def run_ai(session: Session, handle: DeviceHandle, restore: list[Callable[[], No
         else:
             memory.skipped('AICore 프로세스가 실행 중이 아니어서 PSS를 읽지 못함')
         run_offline(session, handle, restore)
+    if not handle.is_emulator and not any(c.mode == Mode.AI_REAL and c.status == Status.PASSED
+                                          for c in session.recorder.cases):
+        session.add(TestCase('AI-REAL-COVERAGE', '실기기 실제 모델 추론 검증', 'ai-real', Mode.AI_REAL,
+                             '실기기에서 실제 모델 추론이 한 건 이상 검증됨')).not_run(
+            '실제 모델 테스트가 모두 건너뛰거나 미실행됨 — 실기기 AI QA는 완료되지 않음', Failure.COVERAGE)
     session.add(TestCase('AI-QUALITY', '실제 AI 응답 품질(한국어 정확성·사실 보존)', 'ai-manual', Mode.MANUAL,
                          '사람이 응답을 읽고 확인', required=False)).skipped(
         '자동 검사는 추론 완료·검증기 수락/거부만 확인함. 품질은 UNVERIFIED — 사람 확인 필요')
@@ -593,7 +651,11 @@ def run_ai(session: Session, handle: DeviceHandle, restore: list[Callable[[], No
 
 
 def run_offline(session: Session, handle: DeviceHandle, restore: list[Callable[[], None]]) -> None:
-    """Rerun real inference with airplane mode, Wi-Fi and mobile data off, after proving the network is gone."""
+    """Rerun real inference with airplane mode, Wi-Fi and mobile data off, after proving the network is gone.
+
+    Nothing is changed unless all three original states could be read; every state is restored and
+    re-read independently, so one failing restore cannot block the others.
+    """
     adb = handle.adb
 
     def not_run(reason: str, kind: Failure = Failure.DEVICE) -> None:
@@ -603,27 +665,28 @@ def run_offline(session: Session, handle: DeviceHandle, restore: list[Callable[[
     if is_wireless(adb.serial):
         not_run('무선 ADB 연결에서는 네트워크를 끄면 기기 연결도 끊김 — USB로 연결해 다시 실행', Failure.USAGE)
         return
-    airplane, wifi, data = adb.airplane_mode(), adb.wifi_enabled(), adb.mobile_data_enabled()
-    if airplane is None or wifi is None:
-        not_run('비행기 모드/Wi-Fi 상태를 읽을 수 없어 복원을 보장할 수 없음')
+    original = {'airplane': adb.airplane_mode(), 'wifi': adb.wifi_enabled(), 'data': adb.mobile_data_enabled()}
+    unknown = [name for name, value in original.items() if value is None]
+    if unknown:
+        not_run('원래 상태를 읽지 못해 네트워크 설정을 바꾸지 않음: ' + ', '.join(unknown))
         return
+    readers = {'airplane': adb.airplane_mode, 'wifi': adb.wifi_enabled, 'data': adb.mobile_data_enabled}
+    setters = {'airplane': adb.set_airplane_mode, 'wifi': adb.set_wifi, 'data': adb.set_mobile_data}
 
     def restore_network() -> None:
         problems = []
-        try:
-            adb.set_airplane_mode(airplane)
-        except Exception as error:
-            problems.append(str(error))
-        adb.set_wifi(wifi)
-        if data is not None:
-            adb.set_mobile_data(data)
+        for name in ('airplane', 'wifi', 'data'):
+            try:
+                setters[name](original[name])
+            except Exception as error:
+                problems.append(f'{name}: {error}')
         time.sleep(3)
-        if adb.airplane_mode() is not airplane:
-            problems.append('airplane mode not restored')
-        if adb.wifi_enabled() is not wifi:
-            problems.append('Wi-Fi not restored')
-        if data is not None and adb.mobile_data_enabled() is not data:
-            problems.append('mobile data not restored')
+        for name in ('airplane', 'wifi', 'data'):
+            try:
+                if readers[name]() is not original[name]:
+                    problems.append(f'{name} not restored')
+            except Exception as error:
+                problems.append(f'{name}: {error}')
         if problems:
             raise DeviceError('; '.join(problems))
 
@@ -632,13 +695,20 @@ def run_offline(session: Session, handle: DeviceHandle, restore: list[Callable[[
     adb.set_wifi(False)
     adb.set_mobile_data(False)
     time.sleep(3)
-    if adb.network_reachable():
-        not_run('비행기 모드·Wi-Fi·데이터를 껐는데도 인터넷에 연결됨 — 오프라인 검증 불가')
+    state = {name: reader() for name, reader in readers.items()}
+    route, reachable = adb.has_default_route(), adb.network_reachable()
+    checks = {'airplane on': state['airplane'] is True, 'Wi-Fi off': state['wifi'] is False,
+              'mobile data off': state['data'] is False, 'no default route': route is False,
+              'ping fails': reachable is False}
+    failed = [name for name, ok in checks.items() if not ok]
+    if failed:
+        not_run('오프라인 상태를 확인하지 못함(확인 실패도 오프라인으로 보지 않음): ' + ', '.join(failed))
         return
-    session.recorder.notes.append('Offline AI run: airplane on, Wi-Fi/data off, ping to IP and DNS failed.')
+    session.recorder.notes.append('Offline AI run: airplane on, Wi-Fi/data off, no default route, ping by IP and '
+                                  'DNS failed.')
     cases = run_class(session, handle, catalog.AILAB_RUNNER, catalog.REAL_CLASS, prefix='AI-REAL-OFFLINE',
                       suite='ai-real-offline', mode=Mode.AI_REAL, args={'aiSmoke': 'true', 'offline': 'true'})
-    attach_log_metrics(cases, session.run_id)
+    attach_log_metrics(cases, session.run_id, require_real_log=True)
 
 
 def requirement_coverage(session: Session) -> None:
@@ -679,6 +749,9 @@ def run_device_suites(session: Session, run_appium: Callable[[Session, DeviceHan
                              '기기 테스트 실행')).not_run('기기를 준비하지 못해 실행하지 않음', Failure.DEVICE)
         return
     handle = handles[0]
+    if suite == 'All':
+        session.recorder.notes.append('범위: All = 회귀(라이트·다크) + AI + Appium. KMP 단위 테스트는 포함하지 않음 '
+                                      '— run-qa.ps1 -Suite Unit으로 따로 실행')
     session.recorder.context.environment.update({f'device.{k}': v for k, v in handle.info.items()})
     try:
         if not session.stage('DEVICE-INSTALL', 'QA APK 검증·설치', Mode.PROBE, '격리된 QA 패키지 확인 후 설치',

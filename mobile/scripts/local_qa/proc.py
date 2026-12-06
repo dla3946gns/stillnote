@@ -6,6 +6,7 @@ import os
 import re
 import shutil
 import subprocess
+import threading
 import time
 from pathlib import Path
 from typing import Sequence
@@ -41,6 +42,10 @@ _SECRET = re.compile(
 _SENSITIVE: dict[str, str] = {}
 _IPV4 = re.compile(r'(?<![\d.])(?:(?:25[0-5]|2[0-4]\d|1?\d?\d)\.){3}(?:25[0-5]|2[0-4]\d|1?\d?\d)(?::\d{2,5})?(?![\d.])')
 _WINDOWS_HOME = re.compile(r'(?i)\b([A-Z]:[\\/]+Users[\\/]+)[^\\/\s"\'<>|]+')
+# IPv6 only when it contains '::' or has 8 groups, so clock times such as 10:00:00 are left alone.
+_IPV6 = re.compile(r'(?<![\w:.])(?=[0-9A-Fa-f:]*::|(?:[0-9A-Fa-f]{1,4}:){7}[0-9A-Fa-f]{1,4})'
+                   r'[0-9A-Fa-f:]{2,39}(?:%[\w.]+)?(?![\w:])')
+_MAC = re.compile(r'(?<![\w:])(?:[0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}(?![\w:])')
 _POSIX_HOME = re.compile(r'(?<![\w.])/(home|Users)/[^/\s"\'<>]+')
 
 
@@ -59,6 +64,8 @@ def redact(text: str) -> str:
     for value in sorted(_SENSITIVE, key=len, reverse=True):
         text = text.replace(value, _SENSITIVE[value])
     text = _SECRET.sub(lambda m: m.group(1) + m.group(2) + '***', text)
+    text = _MAC.sub('<mac>', text)
+    text = _IPV6.sub('<ip>', text)
     text = _IPV4.sub('<ip>', text)
     text = _WINDOWS_HOME.sub(lambda m: m.group(1) + '<user>', text)
     return _POSIX_HOME.sub(lambda m: f'/{m.group(1)}/<user>', text)
@@ -130,13 +137,27 @@ def _write_log(log: Path, command: Sequence[str], output: str) -> None:
         stream.write(f'$ {display(command)}\n{redact(output)}\n')
 
 
+def _pump(stream, log: Path) -> None:
+    """Copy a child's output to its log line by line, redacting before anything touches the disk."""
+    with log.open('a', encoding='utf-8') as out:
+        for line in stream:
+            out.write(redact(line))
+            out.flush()
+
+
 def start_background(command: Sequence[str], log: Path, env: dict | None = None) -> subprocess.Popen:
+    """Start a long-running child (emulator, Appium). Its output never reaches the disk unredacted:
+    it goes through a pipe and is masked line by line, so even a forced kill leaves no raw log."""
     log.parent.mkdir(parents=True, exist_ok=True)
-    stream = log.open('a', encoding='utf-8')
     flags = getattr(subprocess, 'CREATE_NEW_PROCESS_GROUP', 0) if os.name == 'nt' else 0
     try:
-        return subprocess.Popen([str(c) for c in command], stdout=stream, stderr=subprocess.STDOUT,
-                                env=None if env is None else {**os.environ, **env}, creationflags=flags)
+        process = subprocess.Popen([str(c) for c in command], stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                   stdin=subprocess.DEVNULL, text=True, encoding='utf-8', errors='replace',
+                                   bufsize=1, env=None if env is None else {**os.environ, **env},
+                                   creationflags=flags)
     except FileNotFoundError as error:
-        stream.close()
         raise ToolMissing(f'Program not found: {command[0]}') from error
+    pump = threading.Thread(target=_pump, args=(process.stdout, log), daemon=True)
+    pump.start()
+    process.log_pump = pump  # type: ignore[attr-defined]
+    return process
