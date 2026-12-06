@@ -1,11 +1,15 @@
 package com.stillnotes.app.ailab
 
+import android.os.Debug
+import android.os.SystemClock
+import android.util.Log
 import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.stillnote.shared.NoteAiCapability
 import com.stillnote.shared.NoteAiOperation
 import com.stillnote.shared.NoteAiRequest
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeTrue
 import org.junit.Test
@@ -24,20 +28,33 @@ class AndroidLocalNoteAiSmokeTest {
 
     private fun check(operation: NoteAiOperation, text: String) {
         enabled()
+        val offline = arguments.getString("offline") == "true"
+        val downloadRequested = arguments.getString("allowModelDownload") == "true"
+        assertFalse("Model download is forbidden in offline QA", offline && downloadRequested)
         ActivityScenario.launch(AiLabActivity::class.java).use {
             val adapter = AndroidLocalNoteAi(instrumentation.targetContext)
             var status = adapter.capability(operation)
-            if (status == NoteAiCapability.NEEDS_MODEL &&
-                arguments.getString("allowModelDownload") == "true") {
+            if (status == NoteAiCapability.NEEDS_MODEL && downloadRequested && !offline) {
                 status = adapter.prepareModel(operation)
             }
             assertTrue("Feature not ready: $operation / $status", status == NoteAiCapability.READY)
-            val response = adapter.generate(NoteAiRequest(41, operation, text))
+            val request = NoteAiRequest(41, operation, text)
+            val pssBefore = Debug.getPss()
+            val start = SystemClock.elapsedRealtime()
+            val response = adapter.generate(request)
+            val elapsed = SystemClock.elapsedRealtime() - start
+            val pssAfter = Debug.getPss()
             assertTrue("Inference did not produce a successful result", response is LocalAiResult.Success)
             val result = response as LocalAiResult.Success
             assertTrue(result.token == 41L)
             assertTrue(result.suggestion.isNotBlank())
             // Semantic quality is scored separately by a human. Never log note contents.
+            val runId = arguments.getString("qaRunId") ?: "none"
+            val testId = arguments.getString("qaTestId") ?: "none"
+            val label = if (operation == NoteAiOperation.PROOFREAD) "smoke-proofread" else "smoke-summarize"
+            Log.i("AJNotesAiQA", "real mode=ai-real run=$runId test=$testId op=$operation case=$label " +
+                "request_id=${request.token} inference=COMPLETED validation=ACCEPTED quality=UNVERIFIED " +
+                "outcome=SUCCESS ms=$elapsed pss_kib_before=$pssBefore pss_kib_after=$pssAfter offline=$offline")
         }
     }
 

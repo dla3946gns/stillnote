@@ -8,7 +8,7 @@ from local_qa import apk, catalog, cli, ios, proc, suites
 from local_qa.adb import (AI_LAB, PRODUCTION_PACKAGE, QA_APP, UnsafeArguments, UnsafePackage, parse_devices,
                           require_mutable)
 from local_qa.results import ExitCode, Failure, Mode, Status, verdict
-from local_qa.tests.fakes import FakeAdb, fake_verify, make_session, write_apks
+from local_qa.tests.fakes import FakeAdb, fake_verify, make_session, real_ai_events, write_apks
 
 _patchers = [mock.patch('local_qa.suites.time.sleep'), mock.patch('local_qa.adb.time.sleep')]
 
@@ -355,11 +355,9 @@ class InstrumentedRunTests(unittest.TestCase):
 def ai_events(status, outcome='SUCCESS', inference='COMPLETED', validation='ACCEPTED'):
     line = '12-06 10:00:00.000  1  2 I AJNotesAiQA: '
     return {
-        catalog.PROBE_CLASS: [line + f'capability mode=probe run={{run}} test={{test}} op=PROOFREAD status={status} ms=30',
-                              line + f'capability mode=probe run={{run}} test={{test}} op=SUMMARIZE status={status} ms=30'],
-        catalog.REAL_CLASS: [line + 'real mode=ai-real run={run} test={test} op=PROOFREAD case=proofread-korean '
-                             f'inference={inference} validation={validation} quality=UNVERIFIED outcome={outcome} '
-                             'ms=812 pss_kib_before=100 pss_kib_after=120 offline=false'],
+        catalog.PROBE_CLASS: [line + f'capability mode=probe run={{run}} test={{test}} op={op} status={status} ms=30'
+                              for op in ('PROOFREAD', 'SUMMARIZE')],
+        **real_ai_events(line, outcome, inference, validation),
     }
 
 

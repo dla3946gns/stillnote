@@ -70,7 +70,7 @@ class AiRealModelQaTest {
             LocalAiResult.Failed -> adapter.lastRejection?.let { Triple("REJECTED_$it", "COMPLETED", "REJECTED_$it") }
                 ?: Triple("FAILED", "FAILED", "NONE")
         }
-        Log.i(TAG, "real mode=ai-real run=$runId test=$testId op=$operation case=$case inference=$inference " +
+        Log.i(TAG, "real mode=ai-real run=$runId test=$testId op=$operation case=$case request_id=${request.token} inference=$inference " +
             "validation=$validation quality=UNVERIFIED outcome=$outcome ms=$elapsed " +
             "pss_kib_before=$pssBefore pss_kib_after=$pssAfter offline=$offline")
         return outcome

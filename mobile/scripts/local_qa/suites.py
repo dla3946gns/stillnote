@@ -520,6 +520,42 @@ def events_for(case: TestCase, run_id: str) -> list[dict[str, str]]:
     return events
 
 
+REAL_EVIDENCE = {
+    'koreanProofreading': [('proofread-korean', 'PROOFREAD', '101')],
+    'protectedTokensSurviveOrAreRejected': [('proofread-protected', 'PROOFREAD', '101'),
+                                          ('proofread-name', 'PROOFREAD', '102')],
+    'koreanSummarization': [('summarize-korean', 'SUMMARIZE', '101')],
+    'repeatedRequestsCompleteIndependently': [('proofread-repeat-1', 'PROOFREAD', '101'),
+                                             ('proofread-repeat-2', 'PROOFREAD', '102')],
+}
+SMOKE_EVIDENCE = {
+    'koreanProofreading': [('smoke-proofread', 'PROOFREAD', '41')],
+    'koreanSummarization': [('smoke-summarize', 'SUMMARIZE', '41')],
+}
+
+
+def complete_real_evidence(case: TestCase, events: list[dict[str, str]]) -> bool:
+    smoke = case.id.startswith('AI-REAL-SMOKE-')
+    expected = (SMOKE_EVIDENCE if smoke else REAL_EVIDENCE).get(case.name, [])
+    offline = 'true' if case.id.startswith('AI-REAL-OFFLINE-') else 'false'
+    real = [event for event in events if event.get('kind') == 'real']
+    if not expected or len(real) != len(expected):
+        return False
+    seen = []
+    for event in real:
+        outcome, validation = event.get('outcome', ''), event.get('validation', '')
+        valid_outcome = ((outcome == 'SUCCESS' and validation == 'ACCEPTED') or
+                         (outcome.startswith('REJECTED_') and outcome == validation))
+        if (event.get('inference') != 'COMPLETED' or not valid_outcome or
+                event.get('offline') != offline or event.get('quality') != 'UNVERIFIED' or
+                not all(event.get(field, '').isdigit() for field in ('ms', 'pss_kib_before', 'pss_kib_after'))):
+            return False
+        if smoke and outcome != 'SUCCESS':
+            return False
+        seen.append(tuple(event.get(field, '') for field in ('case', 'op', 'request_id')))
+    return sorted(seen) == sorted(expected)
+
+
 def attach_log_metrics(cases: list[TestCase], run_id: str, require_real_log: bool = False) -> None:
     """Move numbers the tests logged (memory, AI latency, inference/validation state) onto the matching cases."""
     for case in cases:
@@ -529,21 +565,20 @@ def attach_log_metrics(cases: list[TestCase], run_id: str, require_real_log: boo
                 for cycles, pss in re.findall(r'AJNotesMemoryQA.*cycles=(\d+) pss_kib=(\d+)', text):
                     case.metrics[f'pss_kib_cycles_{cycles}'] = int(pss)
         states = []
-        for event in events_for(case, run_id):
+        events = events_for(case, run_id)
+        for event in events:
             key = event.get('case') or event.get('op', 'event')
             for field in ('inference', 'validation', 'quality', 'outcome', 'ms', 'pss_kib_before', 'pss_kib_after',
-                          'status', 'offline'):
+                          'status', 'offline', 'request_id'):
                 if field in event:
                     case.metrics[f'{key}.{field}'] = int(event[field]) if event[field].isdigit() else event[field]
             if event['kind'] == 'real' and 'inference' in event:
                 states.append(f"{key}: inference={event['inference']} validation={event.get('validation')} "
                               f"quality={event.get('quality', 'UNVERIFIED')}")
-        if states and case.status == Status.PASSED:
+        if require_real_log and case.status == Status.PASSED and not complete_real_evidence(case, events):
+            case.not_run('실제 AI 필수 증빙(요청별 완료·검증·측정값)이 누락되거나 불일치함', Failure.COVERAGE)
+        elif states and case.status == Status.PASSED:
             case.actual = '; '.join(states)
-        elif require_real_log and case.status == Status.PASSED:
-            # A green test without its inference log proves nothing about the real model.
-            case.not_run('실제 AI 로그(run/test/mode 일치, inference 상태)가 없어 실제 추론을 검증하지 못함',
-                         Failure.COVERAGE)
 
 
 def run_regression(session: Session, handle: DeviceHandle, restore: list[Callable[[], None]]) -> None:
@@ -634,10 +669,10 @@ def run_ai(session: Session, handle: DeviceHandle, restore: list[Callable[[], No
         before = handle.adb.pss_kib('com.google.android.aicore')
         real = run_class(session, handle, catalog.AILAB_RUNNER, catalog.REAL_CLASS, prefix='AI-REAL',
                          suite='ai-real', mode=Mode.AI_REAL, args=args)
-        run_class(session, handle, catalog.AILAB_RUNNER, catalog.SMOKE_CLASS, prefix='AI-REAL-SMOKE',
-                  suite='ai-real', mode=Mode.AI_REAL, args=args)
+        smoke = run_class(session, handle, catalog.AILAB_RUNNER, catalog.SMOKE_CLASS, prefix='AI-REAL-SMOKE',
+                          suite='ai-real', mode=Mode.AI_REAL, args=args)
         after = handle.adb.pss_kib('com.google.android.aicore')
-        attach_log_metrics(real, session.run_id, require_real_log=True)
+        attach_log_metrics(real + smoke, session.run_id, require_real_log=True)
         memory = session.add(TestCase('AI-REAL-aicore-memory', 'AICore 프로세스 메모리', 'ai-real', Mode.PROBE,
                                       '실제 추론 전후 AICore PSS 측정'))
         memory.metrics.update({'aicore_pss_kib_before': before or -1, 'aicore_pss_kib_after': after or -1})

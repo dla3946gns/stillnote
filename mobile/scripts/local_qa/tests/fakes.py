@@ -78,9 +78,11 @@ class FakeAdb(Adb):
         if args[:2] == ('shell', "date '+%m-%d %H:%M:%S.000'"):
             out = '12-06 10:00:00.000'
         elif args and args[0] == 'logcat':
-            cls = self._last.get('class', '').split('#')[0]
-            lines = [t.format(run=self._last.get('qaRunId', ''), test=self._last.get('qaTestId', ''))
-                     for t in self.events.get(cls, [])]
+            full = self._last.get('class', '')
+            cls = full.split('#')[0]
+            lines = [t.format(run=self._last.get('qaRunId', ''), test=self._last.get('qaTestId', ''),
+                              offline=self._last.get('offline', 'false'))
+                     for t in self.events.get(full, self.events.get(cls, []))]
             out = '\n'.join(lines) + '\n' + self.extra_logcat
         elif args[:1] == ('pull',):
             if args[1].endswith('.png'):
@@ -179,3 +181,16 @@ def fake_verify(aapt2, apk_path, expected_package, expected_target=None):
 
 __all__ = ['AI_LAB_TEST', 'QA_APP_TEST', 'FakeAdb', 'instrumentation_output', 'make_session', 'write_apks',
            'fake_verify']
+
+
+def real_ai_events(line, outcome='SUCCESS', inference='COMPLETED', validation='ACCEPTED', mode='ai-real', ms=812):
+    events = {}
+    for cls, catalog_cases in ((catalog.REAL_CLASS, suites.REAL_EVIDENCE), (catalog.SMOKE_CLASS, suites.SMOKE_EVIDENCE)):
+        for method, cases in catalog_cases.items():
+            events[f'{cls}#{method}'] = [
+                line + f'real mode={mode} run={{run}} test={{test}} op={op} case={name} request_id={token} '
+                + (f'inference={inference} validation={validation} outcome={outcome} ' if cls == catalog.REAL_CLASS
+                   else 'inference=COMPLETED validation=ACCEPTED outcome=SUCCESS ')
+                + f'quality=UNVERIFIED ms={ms} pss_kib_before=100 pss_kib_after=120 offline={{offline}}'
+                for name, op, token in cases]
+    return events

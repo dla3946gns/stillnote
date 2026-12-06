@@ -12,7 +12,7 @@ from local_qa import appium_android, catalog, cli, emulator, ios, proc, suites
 from local_qa.adb import AI_LAB, QA_APP, UnsafeArguments
 from local_qa.android_env import QA_AVD_NAME
 from local_qa.results import ExitCode, Failure, Mode, Status, TestCase, verdict
-from local_qa.tests.fakes import FakeAdb, fake_verify, make_session, write_apks
+from local_qa.tests.fakes import FakeAdb, fake_verify, make_session, real_ai_events, write_apks
 
 _patchers = [mock.patch('local_qa.suites.time.sleep'), mock.patch('local_qa.adb.time.sleep')]
 
@@ -55,9 +55,9 @@ LINE = '12-06 10:00:00.000  1  2 I AJNotesAiQA: '
 
 def events(status, real_mode='ai-real'):
     return {
-        catalog.PROBE_CLASS: [LINE + f'capability mode=probe run={{run}} test={{test}} op=PROOFREAD status={status} ms=3'],
-        catalog.REAL_CLASS: [LINE + f'real mode={real_mode} run={{run}} test={{test}} op=PROOFREAD case=c '
-                             'inference=COMPLETED validation=ACCEPTED quality=UNVERIFIED outcome=SUCCESS ms=500'],
+        catalog.PROBE_CLASS: [LINE + f'capability mode=probe run={{run}} test={{test}} op={op} status={status} ms=3'
+                              for op in ('PROOFREAD', 'SUMMARIZE')],
+        **real_ai_events(LINE, mode=real_mode, ms=500),
     }
 
 
