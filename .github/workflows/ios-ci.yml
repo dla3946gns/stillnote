@@ -79,6 +79,9 @@ jobs:
         run: bash .github/scripts/check-ios-simulator.sh build-for-testing
       - name: Install and launch on iPhone simulator
         run: bash .github/scripts/check-ios-simulator.sh launch --keep-booted
+      - name: Verify legacy backup import on Kotlin/Native
+        working-directory: mobile
+        run: bash ./gradlew :shared:iosSimulatorArm64Test --tests 'com.stillnote.shared.NotesStoreTest.importRestoresBackupExportedWithSerialization1110'
       - name: Capture real iOS UI in light and dark appearances
         run: bash .github/scripts/capture-ios-ui.sh --prebuilt
       - name: Shut down simulator even on failure
