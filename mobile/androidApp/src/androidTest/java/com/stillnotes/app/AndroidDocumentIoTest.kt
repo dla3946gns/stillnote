@@ -98,13 +98,15 @@ class AndroidDocumentIoTest {
     }
 
     @Test
-    fun importingSameDocumentTwiceNeverOverwritesAnExistingNote() {
-        val source = store("source")
-        val id = saveNote(source, "가져올 제목", "백업 내용")
-        AndroidDocumentIo.writeUtf8(resolver, documentUri, source.exportBackup())
+    fun importingLegacyDocumentTwiceNeverOverwritesAnExistingNote() {
+        // A single synthetic note exported with kotlinx.serialization 1.11.0.
+        val id = "22222222-2222-4222-8222-222222222222"
+        val backup = """[{"id":"$id","title":"","body":"제목 없는 메모","createdAt":1700000000456,"updatedAt":1700000000789,"pinned":false}]"""
+        AndroidDocumentIo.writeUtf8(resolver, documentUri, backup)
 
         val restored = store("restored")
         restored.importBackup(AndroidDocumentIo.readUtf8(resolver, documentUri))
+        assertEquals("제목 없는 메모", restored.state.notes.single().body)
         restored.selectNote(id)
         restored.updateNote(id, "사용자가 고친 제목", "수정 이후 내용")
         assertTrue(restored.saveNote())

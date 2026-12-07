@@ -7,9 +7,10 @@ import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
+internal expect fun readTemporaryBackupFile(contents: String): String
+
 /**
- * Android host/JVM regression tests of the shared notes domain model.
- * Storage is intentionally an in-memory stand-in: these do not exercise Android file I/O or UI.
+ * Shared notes regression tests use in-memory storage.
  */
 class NotesStoreTest {
     private class MemoryStorage(var data: String? = null) : NotesStorage {
@@ -134,6 +135,34 @@ class NotesStoreTest {
         assertTrue(first != duplicate)
         assertEquals("본문", NotesStore(storage).state.notes.first { it.id == duplicate }.body)
         assertEquals(2, store.state.notes.size)
+    }
+
+    @Test
+    fun importRestoresBackupExportedWithSerialization1110() {
+        // Frozen UTF-8 export of two synthetic notes from main 5724179 (serialization 1.11.0).
+        val backup = """[{"id":"11111111-1111-4111-8111-111111111111","title":"백업 메모 🌱",""" +
+            """"body":"첫 줄\n\"둘째 줄\" \\ 경로","createdAt":1700000000000,"updatedAt":1700000000123,"pinned":true},""" +
+            """{"id":"22222222-2222-4222-8222-222222222222","title":"","body":"제목 없는 메모",""" +
+            """"createdAt":1700000000456,"updatedAt":1700000000789,"pinned":false}]"""
+        val imported = listOf(
+            Note(
+                "11111111-1111-4111-8111-111111111111", "백업 메모 🌱", "첫 줄\n\"둘째 줄\" \\ 경로",
+                createdAt = 1700000000000, updatedAt = 1700000000123, pinned = true,
+            ),
+            Note(
+                "22222222-2222-4222-8222-222222222222", "", "제목 없는 메모",
+                createdAt = 1700000000456, updatedAt = 1700000000789, pinned = false,
+            ),
+        )
+        val storage = MemoryStorage()
+        val store = NotesStore(storage)
+        store.saveNew("기존 메모", "기존 본문")
+        val expected = store.state.notes + imported
+
+        store.importBackup(readTemporaryBackupFile(backup))
+
+        assertEquals(expected, store.state.notes)
+        assertEquals(expected, NotesStore(storage).state.notes)
     }
 
     @Test
