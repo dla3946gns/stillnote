@@ -166,8 +166,12 @@ class DraftAutosaver internal constructor(
      */
     fun save(store: NotesStore): Boolean {
         if (store.state.loadFailed || store.state.storageWriteUncertain) return false
-        // A stale on-disk draft must not be mistaken for a conflict after a newer save.
-        if (!pruneSaved(store.state.notes) || !flush()) return false
+        // Bring the draft file up to date first (best effort). If the draft file cannot be written (full,
+        // damaged or uncertain), the explicit save still runs: the user's text must reach the notes file. An
+        // older draft left behind is then classified against its exact baseline text, so it can only be
+        // offered as a CONFLICT (a separate note), never restored over the saved one.
+        pruneSaved(store.state.notes)
+        flush()
         return store.saveNote()
     }
 

@@ -77,18 +77,35 @@ class DraftAutosaverTest {
     }
 
     @Test
-    fun failedFlushDoesNotCommitNewerNoteOverStaleDraft() {
+    fun failedFlushStillSavesAndNeverOffersTheStaleDraftOverTheSavedNote() {
         val (store, saver) = app()
         val id = store.saveNew("note", "saved")
         store.updateNote(id, "note", "old draft")
         store.updateNote(id, "note", "new draft")
-        draftFile.failingWrites = 1
-        assertFalse(saver.save(store))
-        assertEquals("saved", NotesStore(notesFile).state.notes.single().body)
-        assertEquals(listOf("old draft"), storedBodies())
-        assertTrue(saver.save(store))
+        draftFile.failingWrites = 1 // the flush before saving fails; the clean-up after it works
+
+        assertTrue(saver.save(store)) // the user's text still reaches the notes file
+
         assertEquals("new draft", NotesStore(notesFile).state.notes.single().body)
         assertTrue(autosaver().checkRecovery(NotesStore(notesFile).state).isEmpty())
+    }
+
+    @Test
+    fun failedFlushAndFailedCleanUpLeaveTheStaleDraftOnlyAsAConflict() {
+        val (store, saver) = app()
+        val id = store.saveNew("note", "saved")
+        store.updateNote(id, "note", "old draft")
+        store.updateNote(id, "note", "new draft")
+        draftFile.failingWrites = 2
+
+        assertTrue(saver.save(store))
+
+        val restarted = NotesStore(notesFile)
+        assertEquals("new draft", restarted.state.notes.single().body)
+        assertEquals(
+            listOf("old draft" to DraftRecoveryKind.CONFLICT),
+            autosaver().checkRecovery(restarted.state).map { it.draft.body to it.kind },
+        )
     }
 
     @Test
