@@ -81,6 +81,17 @@ class InstrumentationSafetyTests(unittest.TestCase):
         raw = instrumentation_output('com.example.Test', {'bad': 'failed'})
         self.assertFalse(parsers.parse_instrumentation(raw).discovery_complete)
 
+    def test_advertised_test_count_must_match(self):
+        raw = instrumentation_output('com.example.Test', {'ok': 'passed'})
+        raw = raw.replace('INSTRUMENTATION_STATUS: class=', 'INSTRUMENTATION_STATUS: numtests=2\nINSTRUMENTATION_STATUS: class=')
+        self.assertFalse(parsers.parse_instrumentation(raw).discovery_complete)
+
+    def test_terminal_without_start_is_not_complete(self):
+        raw = ('INSTRUMENTATION_STATUS: class=com.example.Test\n'
+               'INSTRUMENTATION_STATUS: test=ok\nINSTRUMENTATION_STATUS_CODE: 0\n'
+               'INSTRUMENTATION_CODE: -1\n')
+        self.assertFalse(parsers.parse_instrumentation(raw).completed)
+
     def test_normal_discovery_is_complete(self):
         raw = instrumentation_output('com.example.Test', {'ok': 'passed'})
         self.assertTrue(parsers.parse_instrumentation(raw).discovery_complete)

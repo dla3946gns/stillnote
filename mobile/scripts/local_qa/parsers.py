@@ -49,10 +49,13 @@ def parse_instrumentation(raw: str) -> InstrumentationRun:
     terminals: dict[str, list[int]] = {}
     code: int | None = None
     final_codes = 0
+    advertised_counts: set[int] = set()
     crash = ''
     for line in raw.splitlines():
         line = line.rstrip('\r')
         if line.startswith('INSTRUMENTATION_STATUS: '):
+            if final_codes:
+                crash = crash or 'Instrumentation status after final result'
             key, _, value = line[len('INSTRUMENTATION_STATUS: '):].partition('=')
             values[key] = value
             last_key = key
@@ -63,15 +66,26 @@ def parse_instrumentation(raw: str) -> InstrumentationRun:
                 crash = 'Malformed instrumentation status code'
                 values, last_key = {}, None
                 continue
+            if final_codes:
+                crash = crash or 'Instrumentation status after final result'
+            if 'numtests' in values:
+                try:
+                    advertised_counts.add(int(values['numtests']))
+                except ValueError:
+                    crash = crash or 'Malformed instrumentation test count'
             cls, method = values.get('class', ''), values.get('test', '')
             name = f'{cls}#{method}'
             if not cls or not method:
                 crash = crash or 'Instrumentation status missing class or test'
             elif status_code == _START:
+                if name in terminals:
+                    crash = crash or 'Instrumentation start after terminal result'
                 starts[name] = starts.get(name, 0) + 1
                 if name not in started:
                     started.append(name)
             else:
+                if name not in starts and status_code != _IGNORED:
+                    crash = crash or 'Instrumentation terminal without a start'
                 terminals.setdefault(name, []).append(status_code)
                 if status_code not in (_OK, _ERROR, _FAILURE, _IGNORED, _ASSUMPTION):
                     crash = crash or 'Unknown instrumentation status code'
@@ -107,7 +121,8 @@ def parse_instrumentation(raw: str) -> InstrumentationRun:
     completed = code == _RESULT_OK and final_codes == 1 and not crash
     # Ignored tests can have a terminal event without a start. Duplicate terminal events
     # are tolerated in normal execution (e.g. assumption then OK), never for discovery.
-    discovery_complete = completed and bool(results) and all(
+    discovery_complete = (completed and bool(results)
+                          and (not advertised_counts or advertised_counts == {len(results)})) and all(
         len(terminals.get(name, [])) == 1
         and (starts.get(name, 0) == 1 or (
             starts.get(name, 0) == 0 and terminals.get(name) == [_IGNORED]))
