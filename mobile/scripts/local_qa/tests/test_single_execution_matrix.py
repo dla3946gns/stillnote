@@ -103,6 +103,28 @@ class SingleExecutionMatrix(unittest.TestCase):
             raw = output([(CLS, 'ok', START), (CLS, 'ok', bad), (CLS, 'ok', OK)])
             self.assertEqual(self.run_with(raw), Status.FAILED, bad)
 
+    def test_partial_status_after_valid_success_is_not_passed(self):
+        good = output([(CLS, 'ok', START), (CLS, 'ok', OK)])
+        for fragment in (
+            'INSTRUMENTATION_STATUS: class=com.example.Other\n',
+            'INSTRUMENTATION_STATUS: class=com.example.Other\nINSTRUMENTATION_STATUS: test=x\n',
+            'INSTRUMENTATION_STATUS: numtests=2\n',
+        ):
+            for marker in ('INSTRUMENTATION_RESULT:', 'INSTRUMENTATION_CODE:'):
+                with self.subTest(fragment=fragment, marker=marker):
+                    raw = good.replace(marker, fragment + marker, 1)
+                    self.assertEqual(self.run_with(raw), Status.FAILED)
+
+    def test_duplicate_identity_fields_are_not_passed(self):
+        good = output([(CLS, 'ok', START), (CLS, 'ok', OK)])
+        for field, extra in (
+            ('class=', 'INSTRUMENTATION_STATUS: class=com.example.Other\n'),
+            ('test=', 'INSTRUMENTATION_STATUS: test=x\n'),
+        ):
+            raw = good.replace('INSTRUMENTATION_STATUS: ' + field,
+                               extra + 'INSTRUMENTATION_STATUS: ' + field, 1)
+            self.assertEqual(self.run_with(raw), Status.FAILED)
+
     def test_random_sequences_pass_only_on_exact_success(self):
         rng = random.Random(20261208)
         codes = [START, OK, ERROR, FAILURE, IGNORED, ASSUMPTION]

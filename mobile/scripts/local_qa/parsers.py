@@ -57,7 +57,11 @@ def parse_instrumentation(raw: str) -> InstrumentationRun:
         if line.startswith('INSTRUMENTATION_STATUS: '):
             if final_codes:
                 crash = crash or 'Instrumentation status after final result'
-            key, _, value = line[len('INSTRUMENTATION_STATUS: '):].partition('=')
+            key, separator, value = line[len('INSTRUMENTATION_STATUS: '):].partition('=')
+            if not separator or not key:
+                crash = crash or 'Malformed instrumentation status field'
+            if key in ('class', 'test', 'numtests', 'current') and key in values:
+                crash = crash or 'Duplicate instrumentation identity field'
             values[key] = value
             last_key = key
         elif line.startswith('INSTRUMENTATION_STATUS_CODE: '):
@@ -99,11 +103,15 @@ def parse_instrumentation(raw: str) -> InstrumentationRun:
                     results[name] = InstrumentedResult(cls, method, status, message)
             values, last_key = {}, None
         elif line.startswith('INSTRUMENTATION_RESULT: '):
+            if values:
+                crash = crash or 'Unterminated instrumentation status bundle'
             key, _, value = line[len('INSTRUMENTATION_RESULT: '):].partition('=')
             if key == 'shortMsg' and value:
                 crash = value
             last_key = None
         elif line.startswith('INSTRUMENTATION_CODE: '):
+            if values:
+                crash = crash or 'Unterminated instrumentation status bundle'
             final_codes += 1
             try:
                 code = int(line.split(':', 1)[1].strip())
@@ -113,6 +121,8 @@ def parse_instrumentation(raw: str) -> InstrumentationRun:
             crash = crash or line.strip()
         elif last_key is not None:
             values[last_key] = values.get(last_key, '') + '\n' + line
+    if values:
+        crash = crash or 'Unterminated instrumentation status bundle'
     # A terminal result is required even when the runner reports Activity.RESULT_OK.
     for name in started:
         if name not in results:
