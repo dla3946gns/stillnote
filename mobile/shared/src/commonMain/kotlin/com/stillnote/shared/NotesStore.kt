@@ -497,7 +497,7 @@ class NotesStore(storage: NotesStorage, private val trash: NotesTrash?) {
         val clock = bin.planClock(now)
         // restoredAs = the note's own id: while the note is still in the list (the notes write failed or was
         // interrupted) the entry is a leftover. Leftovers of this very note are replaced by the new entry.
-        val item = TrashedNote(Uuid.random().toString(), note, now, restoredAs = note.id)
+        val item = TrashedNote(Uuid.random().toString(), note, now, restoredAs = note.id, retentionElapsedMillis = 0)
         val replaced = leftoverTrashIds(bin.items).filterTo(HashSet()) { id ->
             bin.items.any { it.trashId == id && (it.note.id == note.id || it.restoredAs == note.id) }
         }

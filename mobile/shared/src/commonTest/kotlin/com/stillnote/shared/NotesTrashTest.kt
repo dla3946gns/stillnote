@@ -120,6 +120,90 @@ class NotesTrashTest {
     }
 
     @Test
+    fun repeatedUnverifiedLongGapsDoNotResetPreviouslyEarnedRetention() {
+        val wall = FakeClock()
+        val elapsed = FakeClock(0)
+        var app = NotesStore(notesFile, NotesTrash(trashFile, 30, { wall.now }, { elapsed.now }))
+        val id = app.saveNew("synthetic", "body")
+        app.deleteNote(id)
+        wall.advance(10 * NotesTrash.DAY_MILLIS)
+        elapsed.advance(10 * NotesTrash.DAY_MILLIS)
+        app.purgeExpiredTrash()
+        val original = app.state.trashedNotes.single()
+        assertEquals(20, app.trashRemainingDays(original))
+        repeat(4) {
+            wall.advance(14 * NotesTrash.DAY_MILLIS)
+            app = NotesStore(notesFile, NotesTrash(trashFile, 30, { wall.now }, { 0 }))
+            val item = app.state.trashedNotes.single()
+            assertEquals(original.deletedAt, item.deletedAt)
+            assertEquals(original.retentionAnchorAt, item.retentionAnchorAt)
+            assertEquals(20, app.trashRemainingDays(item))
+            assertTrue(app.state.trashRetentionDeferred)
+            // A repeated check in the same moment must not turn the unverified gap into credit.
+            assertEquals(0, app.purgeExpiredTrash())
+        }
+    }
+
+    @Test
+    fun verifiedSameBootBiweeklyRestartsExpireWithoutReset() {
+        val wall = FakeClock()
+        val uptime = FakeClock(0)
+        val evidence = TrashElapsedClock { TrashElapsedReading("synthetic-boot", uptime.now) }
+        fun reopen() = NotesStore(notesFile, NotesTrash(trashFile, 30, { wall.now }, { 0 }, evidence))
+        var app = reopen()
+        val id = app.saveNew("synthetic", "body")
+        app.deleteNote(id)
+        repeat(2) { i ->
+            wall.advance(14 * NotesTrash.DAY_MILLIS)
+            uptime.advance(14 * NotesTrash.DAY_MILLIS)
+            app = reopen()
+            assertEquals(30 - 14 * (i + 1), app.trashRemainingDays(app.state.trashedNotes.single()))
+        }
+        wall.advance(14 * NotesTrash.DAY_MILLIS)
+        uptime.advance(14 * NotesTrash.DAY_MILLIS)
+        app = reopen()
+        assertTrue(app.state.trashedNotes.isEmpty())
+    }
+
+    @Test
+    fun verifiedBootRejectsForwardWallJumpEvenNearExpiry() {
+        val wall = FakeClock()
+        val uptime = FakeClock(0)
+        val evidence = TrashElapsedClock { TrashElapsedReading("synthetic-boot", uptime.now) }
+        fun reopen() = NotesStore(notesFile, NotesTrash(trashFile, 30, { wall.now }, { 0 }, evidence))
+        var app = reopen()
+        app.saveNew("synthetic", "body").let { app.deleteNote(it) }
+        wall.advance(29 * NotesTrash.DAY_MILLIS)
+        uptime.advance(29 * NotesTrash.DAY_MILLIS)
+        app = reopen()
+        assertEquals(1, app.trashRemainingDays(app.state.trashedNotes.single()))
+        wall.advance(60 * NotesTrash.DAY_MILLIS)
+        uptime.advance(1_000)
+        app = reopen()
+        assertEquals(1, app.state.trashedNotes.size)
+        assertTrue(app.state.trashRetentionDeferred)
+        assertEquals(1, app.trashRemainingDays(app.state.trashedNotes.single()))
+        assertEquals(0, app.purgeExpiredTrash())
+    }
+
+    @Test
+    fun failedClockWriteDoesNotDoubleCredit() {
+        val wall = FakeClock()
+        val elapsed = FakeClock(0)
+        val app = NotesStore(notesFile, NotesTrash(trashFile, 30, { wall.now }, { elapsed.now }))
+        app.saveNew("synthetic", "body").let { app.deleteNote(it) }
+        wall.advance(10 * NotesTrash.DAY_MILLIS)
+        elapsed.advance(10 * NotesTrash.DAY_MILLIS)
+        trashFile.failingWrites = 1
+        assertEquals(0, app.purgeExpiredTrash())
+        assertEquals(30, app.trashRemainingDays(app.state.trashedNotes.single()))
+        assertEquals(0, app.purgeExpiredTrash())
+        assertEquals(20, app.trashRemainingDays(app.state.trashedNotes.single()))
+        assertEquals(0, app.purgeExpiredTrash())
+        assertEquals(20, app.trashRemainingDays(app.state.trashedNotes.single()))
+    }
+
+    @Test
     fun trustedElapsedRetentionPurgesAndDisablesUndo() {
         val wall = FakeClock()
         val elapsed = FakeClock(0)

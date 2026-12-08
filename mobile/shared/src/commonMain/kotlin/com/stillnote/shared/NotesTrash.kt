@@ -29,6 +29,8 @@ data class TrashedNote(
     @EncodeDefault(EncodeDefault.Mode.NEVER) val restoredAs: String? = null,
     /** Separate retention anchor: the recorded deletion date need not be rewritten after a clock jump. */
     @EncodeDefault(EncodeDefault.Mode.NEVER) val retentionAnchorAt: Long? = null,
+    /** Accumulated eligible elapsed time. Unknown gaps never reset or advance this value. */
+    @EncodeDefault(EncodeDefault.Mode.NEVER) val retentionElapsedMillis: Long? = null,
 )
 
 @Serializable
@@ -37,6 +39,8 @@ private data class TrashFile(
     val items: List<TrashedNote>,
     @EncodeDefault(EncodeDefault.Mode.NEVER) val lastSeenAt: Long? = null,
     @EncodeDefault(EncodeDefault.Mode.NEVER) val clockSuspended: Boolean = false,
+    @EncodeDefault(EncodeDefault.Mode.NEVER) val bootSession: String? = null,
+    @EncodeDefault(EncodeDefault.Mode.NEVER) val bootElapsedMillis: Long? = null,
 )
 
 internal data class TrashClockPlan(
@@ -45,7 +49,17 @@ internal data class TrashClockPlan(
     val suspended: Boolean,
     val expiryAllowed: Boolean,
     val metadataChanged: Boolean,
+    val sample: Pair<Long, Long>,
+    val boot: TrashElapsedReading?,
 )
+
+/** Optional platform-provided elapsed time with a reliable identity of the current boot session. */
+data class TrashElapsedReading(val bootSession: String, val elapsedMillis: Long)
+
+fun interface TrashElapsedClock {
+    /** Return null when a boot session cannot be reliably identified. Never derive it from wall time. */
+    fun read(): TrashElapsedReading?
+}
 
 private fun monotonicClock(): () -> Long {
     val origin = TimeSource.Monotonic.markNow()
@@ -65,6 +79,7 @@ class NotesTrash internal constructor(
     val retentionDays: Int,
     private val wallClock: () -> Long,
     private val elapsedClock: () -> Long,
+    private val bootClock: TrashElapsedClock? = null,
 ) {
     private val storage = VerifiedNotesStorage(storage)
     internal val writeUncertain: Boolean get() = storage.writeUncertain
@@ -72,11 +87,15 @@ class NotesTrash internal constructor(
         storage, retentionDays, { Clock.System.now().toEpochMilliseconds() }, monotonicClock(),
     )
     constructor(storage: NotesStorage) : this(storage, DEFAULT_RETENTION_DAYS)
+    constructor(storage: NotesStorage, retentionDays: Int, bootClock: TrashElapsedClock) : this(
+        storage, retentionDays, { Clock.System.now().toEpochMilliseconds() }, monotonicClock(), bootClock,
+    )
 
     private var lastSeenAt: Long? = null
     private var clockSuspended = false
     private var sample: Pair<Long, Long>? = null
     private var pendingClockAnomaly = false
+    private var lastBoot: TrashElapsedReading? = null
 
     internal fun now(): Long = wallClock()
     val retentionDeferred: Boolean get() = clockSuspended || pendingClockAnomaly
@@ -109,6 +128,7 @@ class NotesTrash internal constructor(
         items = loaded.items
         lastSeenAt = loaded.lastSeenAt
         clockSuspended = loaded.clockSuspended
+        lastBoot = loaded.bootSession?.let { session -> loaded.bootElapsedMillis?.let { TrashElapsedReading(session, it) } }
         sample = null
         pendingClockAnomaly = false
         loadFailed = false
@@ -119,8 +139,10 @@ class NotesTrash internal constructor(
      * device clock was reset (before [EARLIEST_DELETED_AT]) never counts as expired; see [withPlausibleTime].
      */
     fun isExpired(item: TrashedNote, now: Long): Boolean {
+        if (now < EARLIEST_DELETED_AT) return false
+        item.retentionElapsedMillis?.let { return it >= retentionMillis }
         val anchor = item.retentionAnchorAt ?: item.deletedAt
-        return now >= EARLIEST_DELETED_AT && anchor >= EARLIEST_DELETED_AT &&
+        return anchor >= EARLIEST_DELETED_AT &&
             anchor <= now - retentionMillis
     }
 
@@ -130,6 +152,10 @@ class NotesTrash internal constructor(
      * the full period.
      */
     fun remainingDays(item: TrashedNote, now: Long): Int {
+        item.retentionElapsedMillis?.let { age ->
+            val left = retentionMillis - age.coerceIn(0, retentionMillis)
+            return ((left + DAY_MILLIS - 1) / DAY_MILLIS).toInt()
+        }
         if (retentionDeferred || now < EARLIEST_DELETED_AT) return retentionDays
         if (isExpired(item, now)) return 0
         val anchor = item.retentionAnchorAt ?: item.deletedAt
@@ -148,39 +174,64 @@ class NotesTrash internal constructor(
         if (item.deletedAt < EARLIEST_DELETED_AT && now >= EARLIEST_DELETED_AT)
             item.copy(deletedAt = now, retentionAnchorAt = now) else item
 
-    /**
-     * An offline app cannot distinguish a large wall-clock jump during downtime from real elapsed time.
-     * Prefer keeping deleted notes longer: re-anchor on a backward jump, an implausible date, an
-     * unexplained gap over seven days across sessions, or a five-minute wall/monotonic discrepancy.
-     * Existing v1 trash without a clock record is also retained for a fresh period. The anomaly remains
-     * pending until the transformed items and clock record commit together.
+    /** Keep the deletion anchor and credit elapsed time rather than restarting retention after each gap.
+     * Same-session monotonic evidence and matching independent boot evidence can validate long intervals.
+     * Without boot evidence, retain the previous <=7 day wall-gap policy as a bounded fallback; a longer
+     * gap contributes zero and defers expiry. It cannot be safely recovered from wall time alone.
+     * The candidate observation and age are committed together, so a failed write cannot double-credit.
      */
     internal fun planClock(now: Long): TrashClockPlan {
         val elapsed = elapsedClock()
         val prior = sample
-        val plausible = now >= EARLIEST_DELETED_AT
-        val sessionJump = prior?.let { (wall, mono) ->
-            !plausible || wall < EARLIEST_DELETED_AT || now < wall || elapsed < mono ||
-                abs((now.toDouble() - wall.toDouble()) - (elapsed.toDouble() - mono.toDouble())) > CLOCK_SKEW_MILLIS
-        } ?: false
         val persisted = lastSeenAt
-        val restartJump = prior == null && if (persisted == null) items.isNotEmpty() else
-            persisted < EARLIEST_DELETED_AT || now < persisted ||
-                now.toDouble() - persisted.toDouble() > MAX_UNOBSERVED_GAP_MILLIS
+        val plausible = now >= EARLIEST_DELETED_AT
         val belowLastSeen = persisted != null && now < persisted
-        val suspect = !plausible || belowLastSeen || sessionJump || restartJump || clockSuspended || pendingClockAnomaly
-        if (suspect) pendingClockAnomaly = true
-        sample = now to elapsed
-        val dated = when {
-            !plausible -> items
-            suspect -> items.map { withPlausibleTime(it, now).copy(retentionAnchorAt = now) }
-            else -> items.map { withPlausibleTime(it, now) }
+        val boot = try { bootClock?.read()?.takeIf { it.bootSession.isNotBlank() && it.elapsedMillis >= 0 } }
+            catch (_: Exception) { null }
+        val savedBoot = lastBoot
+        val wallDelta = persisted?.let { now.toDouble() - it.toDouble() }
+        val sameBoot = boot != null && savedBoot != null && boot.bootSession == savedBoot.bootSession
+        val proofDelta = when {
+            prior != null && persisted == prior.first -> elapsed.toDouble() - prior.second.toDouble()
+            sameBoot -> boot!!.elapsedMillis.toDouble() - savedBoot!!.elapsedMillis.toDouble()
+            else -> null
         }
-        // Retain the previous observation while the wall clock is behind it, including across restarts.
+        val trustedProof = proofDelta != null && wallDelta != null && proofDelta >= 0 &&
+            wallDelta >= 0 && abs(wallDelta - proofDelta) <= CLOCK_SKEW_MILLIS
+        val boundedFallback = proofDelta == null && wallDelta != null &&
+            wallDelta in 0.0..MAX_UNOBSERVED_GAP_MILLIS.toDouble()
+        val usable = plausible && !belowLastSeen && persisted != null &&
+            persisted >= EARLIEST_DELETED_AT && (trustedProof || boundedFallback)
+        // Never credit more than either clock's elapsed time when there is independent evidence.
+        // A failed write leaves the durable observation unchanged, so recomputation is safe.
+        val credit = if (usable) {
+            val observed = wallDelta!!
+            (if (trustedProof) minOf(observed, proofDelta!!) else observed)
+                .coerceIn(0.0, retentionMillis.toDouble()).toLong()
+        } else 0L
+        // Existing records without a credit field are migrated using the last previously recorded
+        // observation, not the current wall clock. No observation/suspended state means zero credit.
+        val dated = items.map { original ->
+            val anchor = original.retentionAnchorAt ?: original.deletedAt
+            val base = original.retentionElapsedMillis ?: if (!clockSuspended &&
+                persisted != null && anchor >= EARLIEST_DELETED_AT && persisted >= anchor) {
+                (persisted - anchor).coerceAtMost(retentionMillis)
+            } else 0L
+            withPlausibleTime(original, now).copy(
+                retentionElapsedMillis = (base.coerceIn(0, retentionMillis) + credit).coerceAtMost(retentionMillis),
+            )
+        }
+        val suspect = !plausible || belowLastSeen || (!usable && items.isNotEmpty())
+        val suspended = suspect || ((clockSuspended || pendingClockAnomaly) && credit == 0L)
+        if (suspect) pendingClockAnomaly = true
         val seen = if (plausible && !belowLastSeen) now else persisted
-        val suspended = !plausible || belowLastSeen
-        return TrashClockPlan(dated, seen, suspended, plausible && !suspect,
-            seen != lastSeenAt || suspended != clockSuspended)
+        val nextBoot = if (seen == now) boot else savedBoot
+        // If wall time was retained on rollback, do not pair the retained wall observation with a new
+        // monotonic reading. The next interval can only use a matching durable observation.
+        val nextSample = if (seen == now) now to elapsed else prior ?: (Long.MIN_VALUE to elapsed)
+        return TrashClockPlan(dated, seen, suspended, usable && !suspended,
+            seen != lastSeenAt || suspended != clockSuspended || nextBoot != lastBoot,
+            nextSample, nextBoot)
     }
 
     /**
@@ -202,6 +253,7 @@ class NotesTrash internal constructor(
             items = emptyList()
             lastSeenAt = null
             clockSuspended = false
+            lastBoot = null
             sample = null
             pendingClockAnomaly = false
             loadFailed = false
@@ -217,12 +269,18 @@ class NotesTrash internal constructor(
         if (loadFailed) return false
         val seen = if (clock != null) clock.seenAt else lastSeenAt
         val suspended = clock?.suspended ?: clockSuspended
+        val boot = if (clock != null) clock.boot else lastBoot
         return try {
-            storage.write(NoteJson.json.encodeToString(TrashFile(FILE_VERSION, candidate, seen, suspended)))
+            storage.write(NoteJson.json.encodeToString(TrashFile(FILE_VERSION, candidate, seen, suspended,
+                boot?.bootSession, boot?.elapsedMillis)))
             items = candidate
             lastSeenAt = seen
             clockSuspended = suspended
-            if (clock != null) pendingClockAnomaly = false
+            lastBoot = boot
+            if (clock != null) {
+                sample = clock.sample
+                pendingClockAnomaly = false
+            }
             true
         } catch (_: Exception) {
             if (storage.writeUncertain) loadFailed = true
@@ -243,6 +301,8 @@ class NotesTrash internal constructor(
                 restoredAs = if (restoredAs == null || restoredAs is JsonNull) null else NoteJson.requireString(item, "restoredAs"),
                 retentionAnchorAt = item["retentionAnchorAt"]?.takeUnless { it is JsonNull }
                     ?.let { NoteJson.requireTimestamp(item, "retentionAnchorAt") },
+                retentionElapsedMillis = item["retentionElapsedMillis"]?.takeUnless { it is JsonNull }
+                    ?.let { NoteJson.requireTimestamp(item, "retentionElapsedMillis").also { age -> require(age >= 0) } },
             )
         }
         require(parsed.map { it.trashId }.toSet().size == parsed.size) { "Duplicate trash ids" }
@@ -252,7 +312,11 @@ class NotesTrash internal constructor(
             require(it is JsonPrimitive && !it.isString && it.booleanOrNull != null) { "Invalid clockSuspended" }
             it.booleanOrNull == true
         } ?: false
-        return TrashFile(FILE_VERSION, parsed, seen, suspended)
+        val boot = root["bootSession"]?.takeUnless { it is JsonNull }?.let { NoteJson.requireString(root, "bootSession") }
+        val elapsed = root["bootElapsedMillis"]?.takeUnless { it is JsonNull }?.let { NoteJson.requireTimestamp(root, "bootElapsedMillis") }
+        require((boot == null) == (elapsed == null) && (boot == null || boot.isNotBlank()) &&
+            (elapsed == null || elapsed >= 0)) { "Invalid boot observation" }
+        return TrashFile(FILE_VERSION, parsed, seen, suspended, boot, elapsed)
     }
 
     companion object {
