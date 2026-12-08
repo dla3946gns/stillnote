@@ -87,6 +87,11 @@ class NotesTrashTest {
         wall.now = trusted
         elapsed.advance(1_000)
         assertEquals(0, restarted.purgeExpiredTrash())
+        assertTrue(restarted.state.trashRetentionDeferred)
+        // Correction itself contributes no time. Only a subsequent stable interval resumes credit.
+        wall.advance(1_000)
+        elapsed.advance(1_000)
+        assertEquals(0, restarted.purgeExpiredTrash())
         assertFalse(restarted.state.trashRetentionDeferred)
         assertEquals(2, restarted.state.trashedNotes.size)
         assertTrue(restarted.state.trashedNotes.all { restarted.trashRemainingDays(it) == 30 })
