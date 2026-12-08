@@ -64,6 +64,18 @@ class NotesStore(storage: NotesStorage, private val trash: NotesTrash?) {
         return note.id
     }
 
+    /** DraftAutosaver has already persisted the recovery handoff before this single publication. */
+    internal fun openRecoveredNote(note: Note) {
+        activeId = note.id
+        draft = note
+        if (notes.none { it.id == note.id }) {
+            query = ""
+            pinnedOnly = false
+        }
+        message = null
+        publish()
+    }
+
     fun selectNote(id: String) {
         if (activeId == id) return
         val note = notes.find { it.id == id } ?: return

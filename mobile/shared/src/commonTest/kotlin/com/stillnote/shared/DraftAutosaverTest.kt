@@ -41,10 +41,91 @@ class DraftAutosaverTest {
 
     private fun draft(draftId: String, noteId: String, body: String, base: Long?, title: String = "제목") =
         """{"draftId":"$draftId","noteId":"$noteId","title":"$title","body":"$body",""" +
-            """"createdAt":100,"baseUpdatedAt":${base ?: "null"},"savedAt":300}"""
+            """"createdAt":100,"baseUpdatedAt":${base ?: "null"},"savedAt":300""" +
+            (if (base == null) "}" else ""","baseTitle":"제목","baseBody":"저장본"}""")
 
     private fun savedNote(id: String, body: String, updatedAt: Long) =
         """{"id":"$id","title":"제목","body":"$body","createdAt":100,"updatedAt":$updatedAt,"pinned":false}"""
+
+    @Test
+    fun failedFlushDoesNotCommitNewerNoteOverStaleDraft() {
+        val (store, saver) = app()
+        val id = store.saveNew("note", "saved")
+        store.updateNote(id, "note", "old draft")
+        store.updateNote(id, "note", "new draft")
+        draftFile.failingWrites = 1
+        assertFalse(saver.save(store))
+        assertEquals("saved", NotesStore(notesFile).state.notes.single().body)
+        assertEquals(listOf("old draft"), storedBodies())
+        assertTrue(saver.save(store))
+        assertEquals("new draft", NotesStore(notesFile).state.notes.single().body)
+        assertTrue(autosaver().checkRecovery(NotesStore(notesFile).state).isEmpty())
+    }
+
+    @Test
+    fun restoreFailureKeepsPendingDraftAndEditorUntouched() {
+        draftFile.data = draftJson(draft("d", "n", "recovery", base = null))
+        val (store, saver) = app()
+        draftFile.failingWrites = 1
+        assertFalse(saver.restore(store, "d"))
+        assertEquals(null, store.state.activeNote)
+        assertEquals("d", saver.checkRecovery(store.state).single().draft.draftId)
+        assertTrue(saver.restore(store, "d"))
+        assertEquals("recovery", store.state.activeNote?.body)
+        assertEquals(listOf("recovery"), storedBodies())
+    }
+
+    @Test
+    fun failedDiscardRetainsPendingDraftForRetry() {
+        draftFile.data = draftJson(draft("d", "n", "recovery", base = null))
+        val (store, saver) = app()
+        draftFile.failingWrites = 2
+        assertFalse(saver.discard("d"))
+        assertFalse(saver.discardAll())
+        assertEquals("d", saver.checkRecovery(store.state).single().draft.draftId)
+        assertEquals("d", autosaver().checkRecovery(store.state).single().draft.draftId)
+        assertTrue(saver.discard("d"))
+        assertTrue(autosaver().checkRecovery(store.state).isEmpty())
+    }
+
+    @Test
+    fun failedUnreadableResetKeepsProtectionEnabled() {
+        draftFile.data = " "
+        val (store, saver) = app()
+        val id = assertNotNull(store.createNote())
+        store.updateNote(id, "note", "draft")
+        draftFile.failingWrites = 1
+        assertFalse(saver.discardUnreadable())
+        assertTrue(saver.unreadable)
+        assertEquals(" ", draftFile.data)
+        assertTrue(saver.discardUnreadable())
+        assertEquals(listOf("draft"), storedBodies())
+    }
+
+    @Test
+    fun equalTimestampWithChangedBaselineIsConflict() {
+        notesFile.data = "[${savedNote("n", "different", 200)}]"
+        draftFile.data = draftJson(draft("d", "n", "recovery", base = 200))
+        val (store, saver) = app()
+        assertEquals(DraftRecoveryKind.CONFLICT, saver.checkRecovery(store.state).single().kind)
+    }
+
+    @Test
+    fun legacyDraftWithoutBaselineIsConservativelyClassified() {
+        notesFile.data = "[${savedNote("n", "저장본", 200)}]"
+        draftFile.data = draftJson("""{"draftId":"d","noteId":"n","title":"제목","body":"recovery","createdAt":100,"baseUpdatedAt":200,"savedAt":300}""")
+        val (store, saver) = app()
+        assertEquals(DraftRecoveryKind.CONFLICT, saver.checkRecovery(store.state).single().kind)
+    }
+
+    @Test
+    fun firstEditOfNextSessionWritesImmediately() {
+        val (store, _) = app()
+        store.saveNew("a", "saved")
+        val id = assertNotNull(store.createNote())
+        store.updateNote(id, "b", "new")
+        assertEquals(listOf("new"), storedBodies())
+    }
 
     @Test
     fun firstEditIsWrittenAtOnceAndLaterEditsAreThrottled() {

@@ -22,6 +22,9 @@ data class NoteDraft(
     val createdAt: Long,
     val baseUpdatedAt: Long?,
     val savedAt: Long,
+    // Exact baseline text avoids timestamp collisions; absent in older draft files.
+    val baseTitle: String? = null,
+    val baseBody: String? = null,
 )
 
 enum class DraftRecoveryKind {
@@ -59,7 +62,7 @@ private data class DraftFile(val version: Int, val drafts: List<NoteDraft>)
  * Call on the same main/UI thread as [NotesStore].
  */
 class DraftAutosaver(
-    private val storage: NotesStorage,
+    storage: NotesStorage,
     private val minIntervalMillis: Long,
     private val clock: () -> Long,
 ) : NotesObserver {
@@ -68,6 +71,9 @@ class DraftAutosaver(
         DEFAULT_MIN_INTERVAL_MILLIS,
         { Clock.System.now().toEpochMilliseconds() },
     )
+
+    private val storage = VerifiedNotesStorage(storage)
+    val writeUncertain: Boolean get() = storage.writeUncertain
 
     private var pending: List<NoteDraft> = emptyList()
     private var current: NoteDraft? = null
@@ -86,7 +92,7 @@ class DraftAutosaver(
 
     /** True while an edit has not reached the disk yet; the platform should call [tick] or [flush]. */
     val hasPendingWrite: Boolean
-        get() = dirty && !unreadable
+        get() = dirty && !unreadable && !writeUncertain
 
     init {
         require(minIntervalMillis >= 0) { "minIntervalMillis must not be negative" }
@@ -118,6 +124,8 @@ class DraftAutosaver(
                 createdAt = active.createdAt,
                 baseUpdatedAt = if (session != null) session.baseUpdatedAt else saved?.updatedAt,
                 savedAt = clock(),
+                baseTitle = if (session != null) session.baseTitle else saved?.title,
+                baseBody = if (session != null) session.baseBody else saved?.body,
             )
             dirty = true
         }
@@ -125,7 +133,8 @@ class DraftAutosaver(
         // as usual, so a full disk does not turn every keystroke into a write attempt.
         val secureNow = state.saveFailed && !saveFailureSecured
         if (state.saveFailed) saveFailureSecured = true
-        if (dirty && (secureNow || intervalPassed())) write()
+        val firstEdit = session == null && !lastWriteFailed
+        if (dirty && (secureNow || firstEdit || intervalPassed())) write()
     }
 
     /** Writes a pending edit once [minIntervalMillis] has passed since the last write. */
@@ -134,7 +143,7 @@ class DraftAutosaver(
     }
 
     /** Writes a pending edit now. Call when the app moves to the background or the editor closes. */
-    fun flush(): Boolean = if (dirty) write() else !lastWriteFailed
+    fun flush(): Boolean = if (unreadable || writeUncertain) false else if (dirty) write() else !lastWriteFailed
 
     /**
      * Saves the open note through the store after writing any pending draft. Use it for the platform's
@@ -143,7 +152,9 @@ class DraftAutosaver(
      * the saved note and is dropped silently instead of being offered as an older conflicting version.
      */
     fun save(store: NotesStore): Boolean {
-        flush()
+        if (store.state.loadFailed || store.state.storageWriteUncertain) return false
+        // A stale on-disk draft must not be mistaken for a conflict after a newer save.
+        if (!pruneSaved(store.state.notes) || !flush()) return false
         return store.saveNote()
     }
 
@@ -153,16 +164,15 @@ class DraftAutosaver(
      * be read nothing is reported or removed, so call again after a successful [NotesStore.retryLoad].
      */
     fun checkRecovery(state: NotesState): List<RecoverableDraft> {
-        if (state.loadFailed) return emptyList()
-        val notes = state.notes
-        val classified = pending.map { it to classify(it, notes) }
-        val obsolete = classified.filter { it.second == null }.map { it.first.draftId }.toSet()
-        if (obsolete.isNotEmpty()) {
-            pending = pending.filter { it.draftId !in obsolete }
-            dirty = true
-            write()
-        }
-        return classified.mapNotNull { (draft, kind) -> kind?.let { RecoverableDraft(draft, it) } }
+        if (state.loadFailed || state.storageWriteUncertain || unreadable || writeUncertain) return emptyList()
+        pruneSaved(state.notes)
+        return pending.mapNotNull { draft -> classify(draft, state.notes)?.let { RecoverableDraft(draft, it) } }
+    }
+
+    private fun pruneSaved(notes: List<Note>): Boolean {
+        val retained = pending.filter { classify(it, notes) != null }
+        if (retained == pending) return true
+        return commitSnapshot(retained, current)
     }
 
     /**
@@ -171,68 +181,81 @@ class DraftAutosaver(
      * (a new note that is still completely blank holds nothing and is closed instead).
      */
     fun restore(store: NotesStore, draftId: String): Boolean {
+        if (unreadable || writeUncertain) return false
         val draft = pending.find { it.draftId == draftId } ?: return false
         val state = store.state
-        if (state.loadFailed) return false
+        if (state.loadFailed || state.storageWriteUncertain) return false
         if (state.hasUnsavedChanges) {
             val open = state.activeNote
             if (!state.isNewNote || open == null || open.title.isNotBlank() || open.body.isNotBlank()) return false
-            store.cancelEdit()
         }
-        val kind = classify(draft, store.state.notes)
-        // The recovered entry is handed over to the live session in a single write of the draft file, so a
-        // crash can never leave it on disk twice.
-        val before = pending
-        pending = pending.filter { it.draftId != draftId }
-        when (kind) {
-            null -> Unit
-            DraftRecoveryKind.EDITED_NOTE -> {
-                store.selectNote(draft.noteId)
-                store.updateNote(draft.noteId, draft.title, draft.body)
-            }
-            else -> {
-                val id = store.createNote() ?: run {
-                    pending = before
-                    return false
-                }
-                store.updateNote(id, draft.title, draft.body)
-            }
-        }
-        // Also when this autosaver is not (yet) registered as an observer of the store.
-        onChanged(store.state)
-        dirty = true
-        write()
+        val remaining = pending.filter { it.draftId != draftId }
+        val kind = classify(draft, state.notes)
+        if (kind == null) return commitSnapshot(remaining, current)
+
+        val saved = if (kind == DraftRecoveryKind.EDITED_NOTE) state.notes.find { it.id == draft.noteId } else null
+        val now = clock()
+        val note = saved?.copy(title = draft.title, body = draft.body)
+            ?: Note(Uuid.random().toString(), draft.title, draft.body, now, now)
+        val recovered = draft.copy(
+            noteId = note.id,
+            createdAt = note.createdAt,
+            baseUpdatedAt = saved?.updatedAt,
+            baseTitle = saved?.title,
+            baseBody = saved?.body,
+            savedAt = now,
+        )
+        // Transfer the original draft id to the editor in ONE durable write before publishing.
+        // If a write is ambiguous, neither the editor nor the pending list is changed.
+        if (!commitSnapshot(remaining, recovered)) return false
+        store.openRecoveredNote(note)
         return true
     }
 
     fun discard(draftId: String): Boolean {
-        if (pending.none { it.draftId == draftId }) return false
-        pending = pending.filter { it.draftId != draftId }
-        dirty = true
-        return write()
+        if (unreadable || writeUncertain || pending.none { it.draftId == draftId }) return false
+        return commitSnapshot(pending.filter { it.draftId != draftId }, current)
     }
 
     fun discardAll(): Boolean {
+        if (unreadable || writeUncertain) return false
         if (pending.isEmpty()) return true
-        pending = emptyList()
-        dirty = true
-        return write()
+        return commitSnapshot(emptyList(), current)
     }
 
-    /** Re-reads an unreadable draft file (for example after a temporary I/O error). */
+    /** Use for explicit discard of the editor: do not dismiss a draft if its removal failed. */
+    fun cancel(store: NotesStore): Boolean {
+        if (current != null && !commitSnapshot(pending, null)) return false
+        store.cancelEdit()
+        return true
+    }
+
+    /** Re-read a failed load, or resume writes only after the previous durable bytes are verified. */
     fun retryLoad(): Boolean {
+        if (writeUncertain && !storage.recheckUnchanged()) return false
         if (unreadable) load()
-        return !unreadable
+        return !unreadable && !writeUncertain
     }
 
-    /** The user chose to give up an unreadable draft file; autosave resumes and overwrites it. */
-    fun discardUnreadable() {
-        if (!unreadable) return
-        unreadable = false
+    /** Explicitly confirmed reset; a failed write leaves the protection state intact. */
+    fun discardUnreadable(): Boolean {
+        if (writeUncertain) return false
+        if (!unreadable) return true
+        val raw = try { storage.read() } catch (_: Exception) { return false }
+        // A transient read error may have cleared. Recover the original instead of resetting it.
+        val readable = try { raw?.let(::parse).orEmpty() } catch (_: Exception) { null }
+        if (readable != null) {
+            pending = readable
+            lastWritten = raw
+            unreadable = false
+            dirty = current != null
+            return false
+        }
+        lastWritten = raw
+        if (!writeSnapshot(emptyList(), current, allowUnreadable = true)) return false
         pending = emptyList()
-        lastWritten = null
-        dirty = true
-        write()
+        unreadable = false
+        return true
     }
 
     private fun classify(draft: NoteDraft, notes: List<Note>): DraftRecoveryKind? {
@@ -242,7 +265,8 @@ class DraftAutosaver(
                 if (draft.title.isBlank() && draft.body.isBlank()) null else DraftRecoveryKind.NEW_NOTE
             saved == null -> DraftRecoveryKind.NOTE_MISSING
             saved.title == draft.title && saved.body == draft.body -> null
-            saved.updatedAt == draft.baseUpdatedAt -> DraftRecoveryKind.EDITED_NOTE
+            saved.updatedAt == draft.baseUpdatedAt && saved.title == draft.baseTitle && saved.body == draft.baseBody ->
+                DraftRecoveryKind.EDITED_NOTE
             else -> DraftRecoveryKind.CONFLICT
         }
     }
@@ -254,11 +278,25 @@ class DraftAutosaver(
         return elapsed < 0 || elapsed >= minIntervalMillis
     }
 
-    private fun write(): Boolean {
-        if (unreadable) return false
-        val content = NoteJson.json.encodeToString(DraftFile(FILE_VERSION, pending + listOfNotNull(current)))
+    private fun write(): Boolean = writeSnapshot(pending, current)
+
+    private fun commitSnapshot(nextPending: List<NoteDraft>, nextCurrent: NoteDraft?): Boolean {
+        if (!writeSnapshot(nextPending, nextCurrent)) return false
+        pending = nextPending
+        current = nextCurrent
+        return true
+    }
+
+    private fun writeSnapshot(
+        nextPending: List<NoteDraft>,
+        nextCurrent: NoteDraft?,
+        allowUnreadable: Boolean = false,
+    ): Boolean {
+        if ((unreadable && !allowUnreadable) || writeUncertain) return false
+        val content = NoteJson.json.encodeToString(DraftFile(FILE_VERSION, nextPending + listOfNotNull(nextCurrent)))
         if (content == lastWritten) {
             dirty = false
+            lastWriteFailed = false
             return true
         }
         val now = clock()
@@ -279,11 +317,13 @@ class DraftAutosaver(
     private fun load() {
         try {
             val content = storage.read()
-            pending = content?.takeIf { it.isNotBlank() }?.let(::parse).orEmpty()
+            val loaded = content?.let(::parse).orEmpty()
+            pending = loaded
             lastWritten = content
             unreadable = false
+            dirty = current != null
+            lastWriteFailed = false
         } catch (_: Exception) {
-            pending = emptyList()
             unreadable = true
         }
     }
@@ -302,6 +342,8 @@ class DraftAutosaver(
                 createdAt = NoteJson.requireTimestamp(item, "createdAt"),
                 baseUpdatedAt = if (base == null || base is JsonNull) null else NoteJson.requireTimestamp(item, "baseUpdatedAt"),
                 savedAt = NoteJson.requireTimestamp(item, "savedAt"),
+                baseTitle = item["baseTitle"]?.takeUnless { it is JsonNull }?.let { NoteJson.requireString(item, "baseTitle") },
+                baseBody = item["baseBody"]?.takeUnless { it is JsonNull }?.let { NoteJson.requireString(item, "baseBody") },
             )
         }
         require(drafts.map { it.draftId }.toSet().size == drafts.size) { "Duplicate draft ids" }
