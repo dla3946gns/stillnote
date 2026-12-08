@@ -36,7 +36,8 @@ class NotesStore(storage: NotesStorage, private val trash: NotesTrash?) {
 
     init {
         load()
-        if (cleanUpTrash() != null) publish()
+        cleanUpTrash()
+        publish()
     }
 
     fun addObserver(observer: NotesObserver): Int {
@@ -261,7 +262,10 @@ class NotesStore(storage: NotesStorage, private val trash: NotesTrash?) {
             publish()
         } else if (loadFailed) {
             load()
-            if (!loadFailed && cleanUpTrash() != null) publish()
+            if (!loadFailed) {
+                cleanUpTrash()
+                publish()
+            }
         }
     }
 
