@@ -23,6 +23,15 @@ class DevicePrivacyTests(unittest.TestCase):
             with self.assertRaises(adb.DeviceError):
                 adb.Adb('adb').devices()
 
+    def test_binary_capture_error_does_not_expose_stderr_or_bytes(self):
+        import subprocess
+        with mock.patch.object(proc.subprocess, 'run', return_value=subprocess.CompletedProcess(
+                ['adb'], 1, b'private pixels', b'private stderr')) as run:
+            with self.assertRaises(RuntimeError) as raised:
+                proc.run_private_binary(['adb', 'exec-out', 'screencap', '-p'], timeout=30)
+        self.assertNotIn('private', str(raised.exception))
+        self.assertEqual(run.call_args.kwargs['stderr'], subprocess.DEVNULL)
+
     def test_pull_failure_still_removes_remote_screenshot(self):
         device = adb.Adb('adb')
         with tempfile.TemporaryDirectory() as tmp, \

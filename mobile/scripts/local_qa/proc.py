@@ -126,6 +126,22 @@ def run(command: Sequence[str], *, timeout: float, cwd: Path | None = None, env:
     return completed
 
 
+def run_private_binary(command: Sequence[str], *, timeout: float) -> bytes:
+    """Capture sensitive binary stdout in memory only; never retain stderr or raw exceptions."""
+    try:
+        result = subprocess.run([str(c) for c in command], stdout=subprocess.PIPE,
+                                stderr=subprocess.DEVNULL, timeout=timeout, check=False)
+    except FileNotFoundError:
+        raise ToolMissing('Binary capture command unavailable') from None
+    except subprocess.TimeoutExpired:
+        raise CommandTimeout(command, timeout) from None
+    except OSError:
+        raise RuntimeError('Binary capture command failed') from None
+    if result.returncode != 0:
+        raise RuntimeError('Binary capture command failed')
+    return result.stdout
+
+
 def _withheld(output: str) -> str:
     return f'[output withheld from log: {len(output)} chars; may contain other apps\' data]'
 

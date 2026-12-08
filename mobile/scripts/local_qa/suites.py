@@ -428,22 +428,29 @@ def safe_screenshot(session: Session, handle: DeviceHandle, case: TestCase, expe
         return False
     destination = session.shots / name
     try:
-        path = adb.screenshot(destination, tag=_SAFE_ID.sub('_', f'{session.run_id}-{case.id}')[:120])
-        if not path.is_file() or path.stat().st_size == 0:
-            raise DeviceError('screenshot file missing')
+        if handle.is_emulator:
+            path = adb.screenshot(destination, tag=_SAFE_ID.sub('_', f'{session.run_id}-{case.id}')[:120])
+            if not path.is_file() or path.stat().st_size == 0:
+                raise DeviceError('screenshot file missing')
+        else:
+            # Do not write pixels to either filesystem until the second safety check.
+            data = adb.screenshot_bytes()
+            try:
+                still_safe = not adb.keyguard_showing() and adb.foreground_package() == expected_package
+            except Exception:
+                still_safe = False
+            if not still_safe:
+                session.recorder.artifact_error(f'{case.id}: screen state changed; capture discarded')
+                return False
+            if not data:
+                raise DeviceError('Empty screenshot')
+            destination.write_bytes(data)
+            path = destination
     except Exception:
         destination.unlink(missing_ok=True)
+        if not handle.is_emulator:
+            raise DeviceError('Physical-device screenshot failed') from None
         raise
-    if not handle.is_emulator:
-        # Consent does not permit retaining a capture after the window changes.
-        try:
-            still_safe = not adb.keyguard_showing() and adb.foreground_package() == expected_package
-        except Exception:
-            still_safe = False
-        if not still_safe:
-            path.unlink(missing_ok=True)
-            session.recorder.artifact_error(f'{case.id}: screen state changed; capture discarded')
-            return False
     case.screenshots.append(str(path))
     return True
 
@@ -483,9 +490,10 @@ def collect_evidence(session: Session, handle: DeviceHandle, case: TestCase, run
 def list_tests(handle: DeviceHandle, runner: str, test_class: str) -> list[str]:
     completed = handle.adb.instrument(runner, {'class': test_class, 'log': 'true'}, timeout=180)
     parsed = parsers.parse_instrumentation(completed.output)
-    if not completed.ok or not parsed.completed:
+    if (not completed.ok or not parsed.discovery_complete
+            or any(r.class_name != test_class for r in parsed.results)):
         raise DeviceError(f'Test discovery did not complete for {test_class}')
-    names = [r.method for r in parsed.results if r.class_name == test_class]
+    names = [r.method for r in parsed.results]
     if not names:
         raise DeviceError(f'No tests found for {test_class}; is the test APK installed?')
     return names

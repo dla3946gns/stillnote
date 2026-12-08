@@ -3,7 +3,7 @@ import unittest
 from unittest import mock
 
 from local_qa import adb, catalog, parsers, proc, suites
-from local_qa.results import Mode, Status
+from local_qa.results import Mode, Status, TestCase
 from local_qa.tests.fakes import FakeAdb, instrumentation_output, make_session
 
 
@@ -37,7 +37,54 @@ class WindowPrivacyTests(unittest.TestCase):
             'mCurrentFocus=\nmCurrentFocus=Window{a u0 com.stillnotes.app.qa/.Main}'))
 
 
+class PhysicalCaptureMemoryTests(unittest.TestCase):
+    def test_window_change_never_writes_pixels(self):
+        session = make_session('Device', allow_device_screenshots=True)
+        device = FakeAdb('R5CT123')
+        device.foreground = adb.QA_APP
+        handle = suites.DeviceHandle(device, None, {})
+        case = TestCase('capture', 'capture', 'regression', Mode.INSTRUMENTED, 'e')
+        def capture():
+            self.assertFalse((session.shots / 'capture.png').exists())
+            device.foreground = 'com.other.app'
+            return b'private pixels'
+        with mock.patch.object(device, 'screenshot_bytes', side_effect=capture), \
+                mock.patch.object(device, 'screenshot') as disk_capture:
+            self.assertFalse(suites.safe_screenshot(session, handle, case, adb.QA_APP, 'capture.png'))
+        disk_capture.assert_not_called()
+        self.assertFalse((session.shots / 'capture.png').exists())
+
+    def test_binary_capture_uses_only_exec_out(self):
+        device = adb.Adb('adb', 'R5CT123')
+        payload = b'\x89PNG\r\n\x1a\n synthetic'
+        with mock.patch.object(proc, 'run_private_binary', return_value=payload) as binary:
+            self.assertEqual(device.screenshot_bytes(), payload)
+        binary.assert_called_once_with(['adb', '-s', 'R5CT123', 'exec-out', 'screencap', '-p'], timeout=30)
+
+
 class InstrumentationSafetyTests(unittest.TestCase):
+    def test_start_without_terminal_is_not_complete(self):
+        raw = instrumentation_output('com.example.Test', {'ok': 'start-only'})
+        parsed = parsers.parse_instrumentation(raw)
+        self.assertFalse(parsed.completed)
+        self.assertFalse(parsed.discovery_complete)
+        device = FakeAdb('R5CT123')
+        with mock.patch.object(device, 'instrument', return_value=proc.Completed([], 0, raw, 0)):
+            with self.assertRaisesRegex(adb.DeviceError, 'did not complete'):
+                suites.list_tests(suites.DeviceHandle(device, None, {}), catalog.APP_RUNNER, 'com.example.Test')
+
+    def test_duplicate_terminal_is_not_complete_discovery(self):
+        raw = instrumentation_output('com.example.Test', {'ok': 'assume-then-ok'})
+        self.assertFalse(parsers.parse_instrumentation(raw).discovery_complete)
+
+    def test_failed_terminal_is_not_complete_discovery(self):
+        raw = instrumentation_output('com.example.Test', {'bad': 'failed'})
+        self.assertFalse(parsers.parse_instrumentation(raw).discovery_complete)
+
+    def test_normal_discovery_is_complete(self):
+        raw = instrumentation_output('com.example.Test', {'ok': 'passed'})
+        self.assertTrue(parsers.parse_instrumentation(raw).discovery_complete)
+
     def test_malformed_status_does_not_produce_completed_run(self):
         raw = instrumentation_output('com.example.Test', {'ok': 'passed'})
         raw = raw.replace('INSTRUMENTATION_STATUS_CODE: 0', 'INSTRUMENTATION_STATUS_CODE: invalid')

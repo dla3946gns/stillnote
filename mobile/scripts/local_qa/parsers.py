@@ -26,6 +26,7 @@ class InstrumentationRun:
     completed: bool          # INSTRUMENTATION_CODE: -1 (Activity.RESULT_OK) seen and no crash message
     crash: str = ''
     code: int | None = None
+    discovery_complete: bool = False  # strict, exactly one complete result per discovered test
 
 
 # AndroidJUnitRunner status codes
@@ -44,7 +45,10 @@ def parse_instrumentation(raw: str) -> InstrumentationRun:
     values: dict[str, str] = {}
     last_key = None
     started: list[str] = []
+    starts: dict[str, int] = {}
+    terminals: dict[str, list[int]] = {}
     code: int | None = None
+    final_codes = 0
     crash = ''
     for line in raw.splitlines():
         line = line.rstrip('\r')
@@ -61,10 +65,16 @@ def parse_instrumentation(raw: str) -> InstrumentationRun:
                 continue
             cls, method = values.get('class', ''), values.get('test', '')
             name = f'{cls}#{method}'
-            if status_code == _START:
-                if cls and method and name not in started:
+            if not cls or not method:
+                crash = crash or 'Instrumentation status missing class or test'
+            elif status_code == _START:
+                starts[name] = starts.get(name, 0) + 1
+                if name not in started:
                     started.append(name)
-            elif cls and method:
+            else:
+                terminals.setdefault(name, []).append(status_code)
+                if status_code not in (_OK, _ERROR, _FAILURE, _IGNORED, _ASSUMPTION):
+                    crash = crash or 'Unknown instrumentation status code'
                 stack = values.get('stack', '')
                 message = stack.strip().splitlines()[0] if stack.strip() else ''
                 status = {_OK: 'passed', _ERROR: 'failed', _FAILURE: 'failed',
@@ -79,6 +89,7 @@ def parse_instrumentation(raw: str) -> InstrumentationRun:
                 crash = value
             last_key = None
         elif line.startswith('INSTRUMENTATION_CODE: '):
+            final_codes += 1
             try:
                 code = int(line.split(':', 1)[1].strip())
             except ValueError:
@@ -87,12 +98,23 @@ def parse_instrumentation(raw: str) -> InstrumentationRun:
             crash = crash or line.strip()
         elif last_key is not None:
             values[last_key] = values.get(last_key, '') + '\n' + line
-    # A test that started but never reported was interrupted by a crash/timeout.
+    # A terminal result is required even when the runner reports Activity.RESULT_OK.
     for name in started:
         if name not in results:
+            crash = crash or 'Instrumentation test interrupted before completion'
             cls, method = name.split('#', 1)
-            results[name] = InstrumentedResult(cls, method, 'failed', crash or 'interrupted before completion')
-    return InstrumentationRun(list(results.values()), code == _RESULT_OK and not crash, crash, code)
+            results[name] = InstrumentedResult(cls, method, 'failed', crash)
+    completed = code == _RESULT_OK and final_codes == 1 and not crash
+    # Ignored tests can have a terminal event without a start. Duplicate terminal events
+    # are tolerated in normal execution (e.g. assumption then OK), never for discovery.
+    discovery_complete = completed and bool(results) and all(
+        len(terminals.get(name, [])) == 1
+        and (starts.get(name, 0) == 1 or (
+            starts.get(name, 0) == 0 and terminals.get(name) == [_IGNORED]))
+        and result.status in ('passed', 'skipped')
+        for name, result in results.items()
+    )
+    return InstrumentationRun(list(results.values()), completed, crash, code, discovery_complete)
 
 
 @dataclasses.dataclass

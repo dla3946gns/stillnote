@@ -144,6 +144,12 @@ class FakeAdb(Adb):
             self.night = text.rsplit(' ', 1)[1]
         return proc.Completed(list(args), code, out, 0.01)
 
+    def screenshot_bytes(self) -> bytes:
+        self.calls.append(('exec-out', 'screencap', '-p'))
+        if self.screenshot_fails:
+            raise RuntimeError('synthetic capture failed')
+        return b'\x89PNG\r\n\x1a\n fake'
+
     def _instrument(self, text: str, timeout: float) -> tuple[str, int]:
         args = dict(re.findall(r'-e (\S+) (\S+)', text))
         klass = args.get('class', '')

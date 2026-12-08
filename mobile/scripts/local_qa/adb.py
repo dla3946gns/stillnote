@@ -267,6 +267,13 @@ class Adb:
         result = self.run('shell', 'dumpsys window', timeout=30, check=False)
         return parse_foreground(result.output) if result.ok else None
 
+    def screenshot_bytes(self) -> bytes:
+        """Physical captures use stdout only; no temporary device or host files."""
+        data = proc.run_private_binary(self._base() + ['exec-out', 'screencap', '-p'], timeout=30)
+        if not data.startswith(b'\x89PNG\r\n\x1a\n') or len(data) <= 8:
+            raise DeviceError('Invalid screenshot data')
+        return data
+
     def screenshot(self, destination: Path, tag: str = 'shot') -> Path:
         """tag makes the on-device temp file unique per run and test, so parallel runs never share it."""
         if not re.fullmatch(r'[\w.-]{1,120}', tag):

@@ -290,7 +290,8 @@ class InstrumentedRunTests(unittest.TestCase):
         self.assertEqual(exit_code(session), ExitCode.ARTIFACT)
 
     def _screencaps(self, adb):
-        return [c for c in adb.calls if c[0] == 'shell' and c[1].startswith('screencap -p /data/local/tmp/ajnotes-qa-')]
+        return [c for c in adb.calls if c[:3] == ('exec-out', 'screencap', '-p') or
+                (c[0] == 'shell' and c[1].startswith('screencap -p /data/local/tmp/ajnotes-qa-'))]
 
     def test_locked_screen_is_never_captured(self):
         session = make_session('Device', allow_device_screenshots=True)
