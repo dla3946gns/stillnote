@@ -21,4 +21,6 @@ data class NotesState(
     val trashRetentionDays: Int = NotesTrash.DEFAULT_RETENTION_DAYS,
     /** A write may have committed but its result could not be verified. Do not destroy recovery data. */
     val storageWriteUncertain: Boolean = false,
+    /** The clock is behind a prior observation or expiry is otherwise deferred. */
+    val trashRetentionDeferred: Boolean = false,
 )

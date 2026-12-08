@@ -48,6 +48,35 @@ class DraftAutosaverTest {
         """{"id":"$id","title":"제목","body":"$body","createdAt":100,"updatedAt":$updatedAt,"pinned":false}"""
 
     @Test
+    fun independentElapsedClockThrottlesDespiteWallClockJump() {
+        val elapsed = FakeClock(0)
+        val store = NotesStore(notesFile)
+        val saver = DraftAutosaver(draftFile, 2_000, { clock.now }, { elapsed.now })
+        store.addObserver(saver)
+        val id = assertNotNull(store.createNote())
+        store.updateNote(id, "note", "a")
+        clock.advance(86_400_000)
+        store.updateNote(id, "note", "b")
+        assertEquals(listOf("a"), storedBodies())
+        elapsed.advance(2_000)
+        saver.tick()
+        assertEquals(listOf("b"), storedBodies())
+    }
+
+    @Test
+    fun retryDraftLoadPreservesDiskDraftAndNewInMemoryEdit() {
+        draftFile.data = draftJson(draft("d", "n", "previous", base = null))
+        draftFile.failRead = true
+        val (store, saver) = app()
+        val id = assertNotNull(store.createNote())
+        store.updateNote(id, "new", "current")
+        draftFile.failRead = false
+        assertTrue(saver.retryLoad())
+        assertTrue(saver.flush())
+        assertEquals(listOf("previous", "current"), storedBodies())
+    }
+
+    @Test
     fun failedFlushDoesNotCommitNewerNoteOverStaleDraft() {
         val (store, saver) = app()
         val id = store.saveNew("note", "saved")

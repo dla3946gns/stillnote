@@ -73,6 +73,26 @@ class NotesTrashTest {
     }
 
     @Test
+    fun shortRollbackAcrossRestartKeepsPriorClockUntilCorrection() {
+        val wall = FakeClock()
+        val elapsed = FakeClock(0)
+        val app = NotesStore(notesFile, NotesTrash(trashFile, 30, { wall.now }, { elapsed.now }))
+        app.saveNew("first", "body").let { app.deleteNote(it) }
+        val trusted = wall.now
+        wall.advance(-2 * NotesTrash.DAY_MILLIS)
+        app.saveNew("second", "body").let { app.deleteNote(it) }
+        assertTrue(app.state.trashRetentionDeferred)
+        val restarted = NotesStore(notesFile, NotesTrash(trashFile, 30, { wall.now }, { elapsed.now }))
+        assertTrue(restarted.state.trashRetentionDeferred)
+        wall.now = trusted
+        elapsed.advance(1_000)
+        assertEquals(0, restarted.purgeExpiredTrash())
+        assertFalse(restarted.state.trashRetentionDeferred)
+        assertEquals(2, restarted.state.trashedNotes.size)
+        assertTrue(restarted.state.trashedNotes.all { restarted.trashRemainingDays(it) == 30 })
+    }
+
+    @Test
     fun forwardWallJumpWithoutElapsedTimeDefersExpiry() {
         val wall = FakeClock()
         val elapsed = FakeClock(0)

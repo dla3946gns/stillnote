@@ -97,18 +97,21 @@ class NotesTrash internal constructor(
     /** Re-reads the file. Returns false (and blocks every write) when it cannot be read or parsed. */
     fun reload(): Boolean {
         try {
-            val loaded = storage.read()?.let(::parse) ?: TrashFile(FILE_VERSION, emptyList())
-            items = loaded.items
-            lastSeenAt = loaded.lastSeenAt
-            clockSuspended = loaded.clockSuspended
-            sample = null
-            pendingClockAnomaly = false
-            loadFailed = false
+            acceptLoaded(storage.read()?.let(::parse) ?: TrashFile(FILE_VERSION, emptyList()))
         } catch (_: Exception) {
             items = emptyList()
             loadFailed = true
         }
         return !loadFailed
+    }
+
+    private fun acceptLoaded(loaded: TrashFile) {
+        items = loaded.items
+        lastSeenAt = loaded.lastSeenAt
+        clockSuspended = loaded.clockSuspended
+        sample = null
+        pendingClockAnomaly = false
+        loadFailed = false
     }
 
     /**
@@ -157,14 +160,15 @@ class NotesTrash internal constructor(
         val prior = sample
         val plausible = now >= EARLIEST_DELETED_AT
         val sessionJump = prior?.let { (wall, mono) ->
-            !plausible || wall < EARLIEST_DELETED_AT || elapsed < mono ||
+            !plausible || wall < EARLIEST_DELETED_AT || now < wall || elapsed < mono ||
                 abs((now.toDouble() - wall.toDouble()) - (elapsed.toDouble() - mono.toDouble())) > CLOCK_SKEW_MILLIS
         } ?: false
         val persisted = lastSeenAt
         val restartJump = prior == null && if (persisted == null) items.isNotEmpty() else
             persisted < EARLIEST_DELETED_AT || now < persisted ||
                 now.toDouble() - persisted.toDouble() > MAX_UNOBSERVED_GAP_MILLIS
-        val suspect = !plausible || sessionJump || restartJump || clockSuspended || pendingClockAnomaly
+        val belowLastSeen = persisted != null && now < persisted
+        val suspect = !plausible || belowLastSeen || sessionJump || restartJump || clockSuspended || pendingClockAnomaly
         if (suspect) pendingClockAnomaly = true
         sample = now to elapsed
         val dated = when {
@@ -172,8 +176,9 @@ class NotesTrash internal constructor(
             suspect -> items.map { withPlausibleTime(it, now).copy(retentionAnchorAt = now) }
             else -> items.map { withPlausibleTime(it, now) }
         }
-        val seen = if (plausible) now else persisted
-        val suspended = !plausible
+        // Retain the previous observation while the wall clock is behind it, including across restarts.
+        val seen = if (plausible && !belowLastSeen) now else persisted
+        val suspended = !plausible || belowLastSeen
         return TrashClockPlan(dated, seen, suspended, plausible && !suspect,
             seen != lastSeenAt || suspended != clockSuspended)
     }
@@ -185,9 +190,13 @@ class NotesTrash internal constructor(
     fun discardUnreadable(): Boolean {
         if (!loadFailed) return true
         if (storage.writeUncertain) return false
-        // A transient I/O failure may have cleared; never reset a now-readable valid file.
-        if (reload()) return false
-        try { storage.read() } catch (_: Exception) { return false }
+        // A transient I/O failure may have cleared; verify the SAME raw snapshot before resetting.
+        val raw = try { storage.read() } catch (_: Exception) { return false }
+        val readable = try { raw?.let(::parse) ?: TrashFile(FILE_VERSION, emptyList()) } catch (_: Exception) { null }
+        if (readable != null) {
+            acceptLoaded(readable)
+            return false
+        }
         return try {
             storage.write(NoteJson.json.encodeToString(TrashFile(FILE_VERSION, emptyList())))
             items = emptyList()

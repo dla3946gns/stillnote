@@ -632,6 +632,7 @@ class NotesStore(storage: NotesStorage, private val trash: NotesTrash?) {
             trashLoadFailed = trash?.loadFailed == true,
             trashRetentionDays = trash?.retentionDays ?: NotesTrash.DEFAULT_RETENTION_DAYS,
             storageWriteUncertain = storage.writeUncertain || trash?.writeUncertain == true,
+            trashRetentionDeferred = trash?.retentionDeferred == true,
         )
     }
 

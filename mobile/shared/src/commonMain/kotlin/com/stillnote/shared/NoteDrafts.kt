@@ -6,6 +6,7 @@ import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.JsonNull
 import kotlin.time.Clock
+import kotlin.time.TimeSource
 import kotlin.uuid.Uuid
 
 /**
@@ -46,6 +47,11 @@ data class RecoverableDraft(val draft: NoteDraft, val kind: DraftRecoveryKind)
 @Serializable
 private data class DraftFile(val version: Int, val drafts: List<NoteDraft>)
 
+private fun draftElapsedClock(): () -> Long {
+    val origin = TimeSource.Monotonic.markNow()
+    return { origin.elapsedNow().inWholeMilliseconds }
+}
+
 /**
  * Keeps the editor's unsaved content on disk so it survives a crash, a killed process or the app being
  * swapped out, without changing explicit save/cancel. Register it with [NotesStore.addObserver].
@@ -61,15 +67,22 @@ private data class DraftFile(val version: Int, val drafts: List<NoteDraft>)
  *
  * Call on the same main/UI thread as [NotesStore].
  */
-class DraftAutosaver(
+class DraftAutosaver internal constructor(
     storage: NotesStorage,
     private val minIntervalMillis: Long,
     private val clock: () -> Long,
+    private val intervalClock: () -> Long,
 ) : NotesObserver {
     constructor(storage: NotesStorage) : this(
         storage,
         DEFAULT_MIN_INTERVAL_MILLIS,
         { Clock.System.now().toEpochMilliseconds() },
+        draftElapsedClock(),
+    )
+
+    /** Preserve the existing injected-clock constructor for callers and tests. */
+    constructor(storage: NotesStorage, minIntervalMillis: Long, clock: () -> Long) : this(
+        storage, minIntervalMillis, clock, clock,
     )
 
     private val storage = VerifiedNotesStorage(storage)
@@ -271,10 +284,10 @@ class DraftAutosaver(
         }
     }
 
-    /** A clock that moved backwards (manual change, network time) counts as elapsed and never stalls autosave. */
+    /** Production throttling uses elapsed monotonic time; injected clocks may still move backwards. */
     private fun intervalPassed(): Boolean {
         val last = lastWriteAt ?: return true
-        val elapsed = clock() - last
+        val elapsed = intervalClock() - last
         return elapsed < 0 || elapsed >= minIntervalMillis
     }
 
@@ -299,7 +312,7 @@ class DraftAutosaver(
             lastWriteFailed = false
             return true
         }
-        val now = clock()
+        val now = intervalClock()
         return try {
             storage.write(content)
             lastWritten = content
