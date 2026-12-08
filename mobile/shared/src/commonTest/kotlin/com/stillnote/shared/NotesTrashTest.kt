@@ -40,6 +40,62 @@ class NotesTrashTest {
             state.trashedNotes.count { it.note.title == title && it.note.body == body }
 
     @Test
+    fun committedDeleteReportedAsFailureIsVerifiedBeforeHousekeeping() {
+        val app = store()
+        val id = app.saveNew("synthetic", "body")
+        notesFile.failAfterWrite = true
+        app.deleteNote(id)
+        assertFalse(app.state.storageWriteUncertain)
+        assertTrue(app.state.notes.isEmpty())
+        assertEquals(1, app.state.trashedNotes.size)
+        app.purgeExpiredTrash()
+        assertEquals(1, store().state.trashedNotes.size)
+    }
+
+    @Test
+    fun unknownDeleteWriteBlocksSameSessionDestructionUntilRestart() {
+        val app = store()
+        val id = app.saveNew("synthetic", "body")
+        notesFile.failAfterWrite = true
+        notesFile.failReadAfterWrite = true
+        app.deleteNote(id)
+        assertTrue(app.state.storageWriteUncertain)
+        val protectedTrash = trashFile.data
+        app.purgeExpiredTrash()
+        app.retryTrashLoad()
+        assertFalse(app.emptyTrash())
+        app.retrySave()
+        assertEquals(protectedTrash, trashFile.data)
+        notesFile.failRead = false
+        app.retryLoad()
+        assertTrue(app.state.storageWriteUncertain)
+        val reopened = store()
+        assertTrue(reopened.state.notes.isEmpty())
+        assertEquals(id, reopened.state.trashedNotes.single().note.id)
+    }
+
+    @Test
+    fun committedTrashWriteReportedAsFailureIsVerified() {
+        val app = store()
+        val id = app.saveNew("synthetic", "body")
+        trashFile.failAfterWrite = true
+        app.deleteNote(id)
+        assertTrue(app.state.notes.isEmpty())
+        assertEquals(id, store().state.trashedNotes.single().note.id)
+    }
+
+    @Test
+    fun blankTrashIsUnreadableAndNotOverwritten() {
+        trashFile.data = " "
+        val app = store()
+        val id = app.saveNew("synthetic", "body")
+        app.deleteNote(id)
+        assertTrue(app.state.trashLoadFailed)
+        assertEquals(" ", trashFile.data)
+        assertEquals(id, app.state.notes.single().id)
+    }
+
+    @Test
     fun deleteMovesNoteToTrashWithoutChangingTheNotesFileFormat() {
         val store = store()
         val keep = store.saveNew("남길 메모", "본문")

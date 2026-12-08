@@ -35,7 +35,9 @@ private data class TrashFile(val version: Int, val items: List<TrashedNote>)
  * An unreadable or newer-format trash file sets [loadFailed]; it is then never overwritten unless the user
  * explicitly gives it up ([discardUnreadable]). Call on the same main/UI thread as [NotesStore].
  */
-class NotesTrash(private val storage: NotesStorage, val retentionDays: Int) {
+class NotesTrash(storage: NotesStorage, val retentionDays: Int) {
+    private val storage = VerifiedNotesStorage(storage)
+    internal val writeUncertain: Boolean get() = storage.writeUncertain
     constructor(storage: NotesStorage) : this(storage, DEFAULT_RETENTION_DAYS)
 
     var items: List<TrashedNote> = emptyList()
@@ -54,7 +56,7 @@ class NotesTrash(private val storage: NotesStorage, val retentionDays: Int) {
     /** Re-reads the file. Returns false (and blocks every write) when it cannot be read or parsed. */
     fun reload(): Boolean {
         try {
-            items = storage.read()?.takeIf { it.isNotBlank() }?.let(::parse).orEmpty()
+            items = storage.read()?.let(::parse).orEmpty()
             loadFailed = false
         } catch (_: Exception) {
             items = emptyList()
@@ -97,12 +99,17 @@ class NotesTrash(private val storage: NotesStorage, val retentionDays: Int) {
      */
     fun discardUnreadable(): Boolean {
         if (!loadFailed) return true
+        if (storage.writeUncertain) return false
+        // Reload the raw bytes first if the initial read itself failed. A confirmed reset
+        // may replace a readable but invalid file, not an unverified I/O failure.
+        try { storage.read() } catch (_: Exception) { return false }
         return try {
             storage.write(NoteJson.json.encodeToString(TrashFile(FILE_VERSION, emptyList())))
             items = emptyList()
             loadFailed = false
             true
         } catch (_: Exception) {
+            if (storage.writeUncertain) loadFailed = true
             false
         }
     }
@@ -115,6 +122,7 @@ class NotesTrash(private val storage: NotesStorage, val retentionDays: Int) {
             items = candidate
             true
         } catch (_: Exception) {
+            if (storage.writeUncertain) loadFailed = true
             false
         }
     }

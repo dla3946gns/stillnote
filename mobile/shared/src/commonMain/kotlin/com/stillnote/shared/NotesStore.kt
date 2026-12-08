@@ -8,7 +8,8 @@ import kotlin.time.Clock
 import kotlin.uuid.Uuid
 
 /** Call the store and its observers on the platform's main/UI thread. */
-class NotesStore(private val storage: NotesStorage, private val trash: NotesTrash?) {
+class NotesStore(storage: NotesStorage, private val trash: NotesTrash?) {
+    private val storage = VerifiedNotesStorage(storage)
     /** Without a trash, deleting is permanent (with the in-session undo), exactly as before. */
     constructor(storage: NotesStorage) : this(storage, null)
 
@@ -251,7 +252,17 @@ class NotesStore(private val storage: NotesStorage, private val trash: NotesTras
     }
 
     fun retryLoad() {
-        if (loadFailed) load()
+        if (storage.writeUncertain) {
+            if (storage.recheckUnchanged()) {
+                message = "저장 파일을 확인했어요. 다시 시도해 주세요."
+            } else {
+                message = "저장 상태를 확인할 수 없어요. 작성 내용을 보존하고 앱을 다시 실행해 주세요."
+            }
+            publish()
+        } else if (loadFailed) {
+            load()
+            if (!loadFailed && cleanUpTrash() != null) publish()
+        }
     }
 
     fun clearMessage() {
@@ -308,6 +319,7 @@ class NotesStore(private val storage: NotesStorage, private val trash: NotesTras
 
     /** Permanent. The platform UI must ask for confirmation first. */
     fun deleteFromTrash(trashId: String): Boolean {
+        if (!canWrite()) return false
         val bin = trash ?: return false
         if (bin.loadFailed) return trashUnavailable()
         if (bin.items.none { it.trashId == trashId }) return false
@@ -316,6 +328,7 @@ class NotesStore(private val storage: NotesStorage, private val trash: NotesTras
 
     /** Permanent. The platform UI must ask for confirmation first. */
     fun emptyTrash(): Boolean {
+        if (!canWrite()) return false
         val bin = trash ?: return false
         if (bin.loadFailed) return trashUnavailable()
         if (bin.items.isEmpty()) return true
@@ -327,9 +340,9 @@ class NotesStore(private val storage: NotesStorage, private val trash: NotesTras
      * created. Leftover copies of live notes are dropped at the same time but are not counted.
      */
     fun purgeExpiredTrash(): Int {
-        val removed = cleanUpTrash() ?: return 0
+        val removed = cleanUpTrash()
         publish()
-        return removed
+        return removed ?: 0
     }
 
     fun retryTrashLoad() {
@@ -338,7 +351,7 @@ class NotesStore(private val storage: NotesStorage, private val trash: NotesTras
             message = "휴지통을 읽을 수 없어요."
         } else {
             cleanUpTrash()
-            message = null
+            message = if (bin.loadFailed) "휴지통 저장 상태를 확인할 수 없어요." else null
         }
         publish()
     }
@@ -348,6 +361,7 @@ class NotesStore(private val storage: NotesStorage, private val trash: NotesTras
      * platform UI must explain this and ask for confirmation first.
      */
     fun discardUnreadableTrash(): Boolean {
+        if (!canWrite()) return false
         val bin = trash ?: return false
         if (!bin.loadFailed) return true
         if (!bin.discardUnreadable()) {
@@ -426,6 +440,11 @@ class NotesStore(private val storage: NotesStorage, private val trash: NotesTras
     }
 
     private fun canWrite(): Boolean {
+        if (storage.writeUncertain) {
+            message = "저장 상태를 확인할 수 없어 변경을 중단했어요. 저장 파일을 다시 확인해 주세요."
+            publish()
+            return false
+        }
         if (!loadFailed) return true
         message = "저장된 메모를 먼저 불러와 주세요."
         publish()
@@ -444,7 +463,8 @@ class NotesStore(private val storage: NotesStorage, private val trash: NotesTras
             saveFailureBeforeDraft = true
         }
         saveFailed = true
-        message = "메모를 저장하지 못했어요. 저장을 다시 시도해 주세요."
+        message = if (storage.writeUncertain) "저장 상태를 확인할 수 없어요. 저장 파일을 다시 확인해 주세요."
+            else "메모를 저장하지 못했어요. 저장을 다시 시도해 주세요."
         false
     }
 
@@ -491,7 +511,7 @@ class NotesStore(private val storage: NotesStorage, private val trash: NotesTras
      * version would be taken for a leftover). Writes only when something has to change.
      */
     private fun claimId(bin: NotesTrash, trashId: String, id: String): Boolean {
-        if (bin.loadFailed) return false
+        if (bin.loadFailed || bin.items.none { it.trashId == trashId }) return false
         val needed = bin.items.any { (it.trashId == trashId) != (it.restoredAs == id) }
         if (!needed) return true
         return bin.persist(
@@ -536,14 +556,19 @@ class NotesStore(private val storage: NotesStorage, private val trash: NotesTras
      */
     private fun cleanUpTrash(): Int? {
         val bin = trash ?: return null
-        if (loadFailed || bin.loadFailed) return null
+        if (loadFailed || storage.writeUncertain || bin.loadFailed) return null
         val now = Clock.System.now().toEpochMilliseconds()
         val leftovers = leftoverTrashIds(bin.items)
         val dated = bin.items.map { bin.withPlausibleTime(it, now) }
         val kept = dated.filter { !bin.isExpired(it, now) && it.trashId !in leftovers }
         if (kept == bin.items) return null
-        val expired = dated.count { bin.isExpired(it, now) }
-        return if (bin.persist(kept)) expired else null
+        val expired = dated.count { bin.isExpired(it, now) && it.trashId !in leftovers }
+        if (!bin.persist(kept)) return null
+        if (deletedTrashId != null && kept.none { it.trashId == deletedTrashId }) {
+            deletedNote = null
+            deletedTrashId = null
+        }
+        return expired
     }
 
     private fun replaceTrash(bin: NotesTrash, candidate: List<TrashedNote>, done: String): Boolean {
@@ -583,11 +608,12 @@ class NotesStore(private val storage: NotesStorage, private val trash: NotesTras
             saveFailed = saveFailed,
             loadFailed = loadFailed,
             message = message,
-            canUndoDelete = deletedNote != null,
+            canUndoDelete = deletedNote != null && !storage.writeUncertain && trash?.loadFailed != true,
             trashEnabled = trash != null,
             trashedNotes = listedTrash(),
             trashLoadFailed = trash?.loadFailed == true,
             trashRetentionDays = trash?.retentionDays ?: NotesTrash.DEFAULT_RETENTION_DAYS,
+            storageWriteUncertain = storage.writeUncertain || trash?.writeUncertain == true,
         )
     }
 

@@ -7,6 +7,8 @@ internal class FakeFile(var data: String? = null, private val disk: FakeDisk? = 
     /** Per-write plan consumed before [failingWrites]: true fails that write, false lets it succeed. */
     val plan = ArrayDeque<Boolean>()
     var failRead = false
+    var failAfterWrite = false
+    var failReadAfterWrite = false
     var writes = 0
         private set
 
@@ -25,6 +27,11 @@ internal class FakeFile(var data: String? = null, private val disk: FakeDisk? = 
         }
         writes++
         data = content
+        if (failAfterWrite) {
+            failAfterWrite = false
+            if (failReadAfterWrite) failRead = true
+            error("write committed before failure")
+        }
     }
 }
 
