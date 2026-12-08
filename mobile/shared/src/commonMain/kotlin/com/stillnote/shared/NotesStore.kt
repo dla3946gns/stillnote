@@ -4,12 +4,6 @@ package com.stillnote.shared
 
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
-import kotlinx.serialization.json.JsonArray
-import kotlinx.serialization.json.JsonObject
-import kotlinx.serialization.json.JsonPrimitive
-import kotlinx.serialization.json.booleanOrNull
-import kotlinx.serialization.json.decodeFromJsonElement
-import kotlinx.serialization.json.longOrNull
 import kotlin.time.Clock
 import kotlin.uuid.Uuid
 
@@ -318,24 +312,7 @@ class NotesStore(private val storage: NotesStorage) {
         false
     }
 
-    private fun parseNotes(content: String): List<Note> {
-        val array = json.parseToJsonElement(content) as? JsonArray
-            ?: throw IllegalArgumentException("Expected a note array")
-        return array.map { element ->
-            val item = element as? JsonObject ?: throw IllegalArgumentException("Expected a note object")
-            for (key in listOf("id", "title", "body")) {
-                require((item[key] as? JsonPrimitive)?.isString == true) { "Expected a string for $key" }
-            }
-            for (key in listOf("createdAt", "updatedAt")) {
-                val value = item[key] as? JsonPrimitive
-                require(value != null && !value.isString && value.longOrNull != null) { "Expected an epoch timestamp for $key" }
-            }
-            item["pinned"]?.let {
-                require(it is JsonPrimitive && !it.isString && it.booleanOrNull != null) { "Expected a Boolean for pinned" }
-            }
-            json.decodeFromJsonElement<Note>(item)
-        }
-    }
+    private fun parseNotes(content: String): List<Note> = NoteJson.parseNoteArray(content)
 
     private fun snapshot(): NotesState {
         val foldedQuery = query.trim().lowercase()
