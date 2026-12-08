@@ -29,9 +29,16 @@ class NotesTrashTest {
     private fun trashJson(vararg items: String) =
         """{"version":1,"items":[${items.joinToString(",")}],"lastSeenAt":${now()}}"""
 
-    private fun trashItem(trashId: String, noteId: String, title: String, deletedAt: Long) =
+    private fun trashItem(trashId: String, noteId: String, title: String, deletedAt: Long, verifiedAge: Long? = null) =
         """{"trashId":"$trashId","note":{"id":"$noteId","title":"$title","body":"본문",""" +
-            """"createdAt":1700000000000,"updatedAt":1700000000000,"pinned":false},"deletedAt":$deletedAt}"""
+            """"createdAt":1700000000000,"updatedAt":1700000000000,"pinned":false},"deletedAt":$deletedAt""" +
+            (if (verifiedAge == null) "}" else ""","retentionElapsedMillis":$verifiedAge,"retentionCreditVerified":true}""")
+
+    private fun verifiedTrashJson(vararg items: String) =
+        """{"version":1,"items":[${items.joinToString(",")}],"lastSeenAt":${now()},"bootSession":"test-uptime","bootElapsedMillis":0}"""
+
+    private fun verifiedStore() = NotesStore(notesFile, NotesTrash(trashFile, 30, { now() }, { 0 },
+        TrashElapsedClock { TrashElapsedReading("test-uptime", 0) }))
 
     private fun now() = kotlin.time.Clock.System.now().toEpochMilliseconds()
 
@@ -451,12 +458,12 @@ class NotesTrashTest {
     @Test
     fun expiredEntriesArePurgedAtStartupAndRecentOnesKept() {
         val now = now()
-        trashFile.data = trashJson(
-            trashItem("t-old", "n-old", "오래된 메모", now - 31 * NotesTrash.DAY_MILLIS),
-            trashItem("t-new", "n-new", "최근 메모", now - 29 * NotesTrash.DAY_MILLIS),
+        trashFile.data = verifiedTrashJson(
+            trashItem("t-old", "n-old", "오래된 메모", now - 31 * NotesTrash.DAY_MILLIS, 31 * NotesTrash.DAY_MILLIS),
+            trashItem("t-new", "n-new", "최근 메모", now - 29 * NotesTrash.DAY_MILLIS, 29 * NotesTrash.DAY_MILLIS),
         )
 
-        val store = store()
+        val store = verifiedStore()
 
         assertEquals(listOf("최근 메모"), store.state.trashedNotes.map { it.note.title })
         assertFalse(trashFile.data!!.contains("오래된 메모"))
@@ -468,15 +475,15 @@ class NotesTrashTest {
         val trash = NotesTrash(FakeFile())
         val day = NotesTrash.DAY_MILLIS
         val deletedAt = 1_800_000_000_000L
-        val item = TrashedNote("t", Note("n", "", "", 0, 0), deletedAt)
+        val item = TrashedNote("t", Note("n", "", "", 0, 0), deletedAt, retentionCreditVerified = true)
 
         assertEquals(30, trash.remainingDays(item, deletedAt))
-        assertEquals(30, trash.remainingDays(item, deletedAt + 1))
-        assertEquals(1, trash.remainingDays(item, deletedAt + 29 * day))
-        assertEquals(0, trash.remainingDays(item, deletedAt + 30 * day))
-        assertTrue(trash.isExpired(item, deletedAt + 30 * day))
-        assertFalse(trash.isExpired(item, deletedAt + 30 * day - 1))
-        assertEquals(30, trash.remainingDays(item, deletedAt - 365 * day)) // the clock went back since
+        assertEquals(30, trash.remainingDays(item.copy(retentionElapsedMillis = 1), deletedAt))
+        assertEquals(1, trash.remainingDays(item.copy(retentionElapsedMillis = 29 * day), deletedAt))
+        assertEquals(0, trash.remainingDays(item.copy(retentionElapsedMillis = 30 * day), deletedAt))
+        assertTrue(trash.isExpired(item.copy(retentionElapsedMillis = 30 * day), deletedAt))
+        assertFalse(trash.isExpired(item.copy(retentionElapsedMillis = 30 * day - 1), deletedAt + 30 * day))
+        assertFalse(trash.isExpired(item.copy(retentionCreditVerified = false), deletedAt + 365 * day))
     }
 
     @Test
@@ -853,12 +860,12 @@ class NotesTrashTest {
         val now = now()
         val live = """{"id":"n-live","title":"살아 있음","body":"b","createdAt":1,"updatedAt":2,"pinned":false}"""
         notesFile.data = "[$live]"
-        trashFile.data = trashJson(
-            trashItem("t-old", "n-old", "오래됨", now - 31 * NotesTrash.DAY_MILLIS),
+        trashFile.data = verifiedTrashJson(
+            trashItem("t-old", "n-old", "오래됨", now - 31 * NotesTrash.DAY_MILLIS, 31 * NotesTrash.DAY_MILLIS),
             """{"trashId":"t-copy","note":$live,"deletedAt":$now}""",
         )
         trashFile.failingWrites = 1 // the clean-up at startup fails
-        val store = store()
+        val store = verifiedStore()
         assertEquals(2, NotesTrash(trashFile).items.size)
 
         assertEquals(1, store.purgeExpiredTrash())

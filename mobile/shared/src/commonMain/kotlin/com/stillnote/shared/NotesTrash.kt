@@ -31,6 +31,8 @@ data class TrashedNote(
     @EncodeDefault(EncodeDefault.Mode.NEVER) val retentionAnchorAt: Long? = null,
     /** Accumulated eligible elapsed time. Unknown gaps never reset or advance this value. */
     @EncodeDefault(EncodeDefault.Mode.NEVER) val retentionElapsedMillis: Long? = null,
+    /** True only for credit accumulated under the independent elapsed-time policy. */
+    @EncodeDefault(EncodeDefault.Mode.NEVER) val retentionCreditVerified: Boolean = false,
 )
 
 @Serializable
@@ -147,34 +149,17 @@ class NotesTrash internal constructor(
         loadFailed = false
     }
 
-    /**
-     * Written so that no timestamp in a damaged or hand-edited file can overflow. An entry deleted while the
-     * device clock was reset (before [EARLIEST_DELETED_AT]) never counts as expired; see [withPlausibleTime].
-     */
-    fun isExpired(item: TrashedNote, now: Long): Boolean {
-        if (now < EARLIEST_DELETED_AT) return false
-        item.retentionElapsedMillis?.let { return it >= retentionMillis }
-        val anchor = item.retentionAnchorAt ?: item.deletedAt
-        return anchor >= EARLIEST_DELETED_AT &&
-            anchor <= now - retentionMillis
-    }
+    /** Only independently verified elapsed time can authorize automatic deletion. */
+    fun isExpired(item: TrashedNote, now: Long): Boolean =
+        now >= EARLIEST_DELETED_AT && item.retentionCreditVerified &&
+            (item.retentionElapsedMillis ?: 0L) >= retentionMillis
 
-    /**
-     * Whole days left before automatic removal, rounded up; 0 once due. Never more than [retentionDays]:
-     * an entry deleted "in the future" (the clock was moved back since) or while the clock was reset keeps
-     * the full period.
-     */
+    /** Rounded-up days of verified elapsed time still required, not a promised calendar deadline. */
     fun remainingDays(item: TrashedNote, now: Long): Int {
-        item.retentionElapsedMillis?.let { age ->
-            val left = retentionMillis - age.coerceIn(0, retentionMillis)
-            return ((left + DAY_MILLIS - 1) / DAY_MILLIS).toInt()
-        }
-        if (retentionDeferred || now < EARLIEST_DELETED_AT) return retentionDays
-        if (isExpired(item, now)) return 0
-        val anchor = item.retentionAnchorAt ?: item.deletedAt
-        if (anchor >= now || anchor < EARLIEST_DELETED_AT) return retentionDays
-        val left = retentionMillis - (now - anchor)
-        return ((left + DAY_MILLIS - 1) / DAY_MILLIS).toInt().coerceIn(1, retentionDays)
+        if (!item.retentionCreditVerified) return retentionDays
+        val age = item.retentionElapsedMillis ?: 0L
+        val left = retentionMillis - age.coerceIn(0, retentionMillis)
+        return ((left + DAY_MILLIS - 1) / DAY_MILLIS).toInt()
     }
 
     /**
@@ -189,8 +174,8 @@ class NotesTrash internal constructor(
 
     /** Keep the deletion anchor and credit elapsed time rather than restarting retention after each gap.
      * Same-session monotonic evidence and matching independent boot evidence can validate long intervals.
-     * Without boot evidence, retain the previous <=7 day wall-gap policy as a bounded fallback; a longer
-     * gap contributes zero and defers expiry. It cannot be safely recovered from wall time alone.
+     * Without independent elapsed-time evidence, every gap contributes zero, regardless of length.
+     * Repeated small wall-clock changes (including across reboots) must never authorize early deletion.
      * The candidate observation and age are committed together, so a failed write cannot double-credit.
      */
     internal fun planClock(now: Long): TrashClockPlan {
@@ -215,18 +200,11 @@ class NotesTrash internal constructor(
         } else {
             boot.elapsedMillis.toDouble() - savedBoot.elapsedMillis.toDouble()
         }
-        val unverifiedGapAllowed = wallDelta != null && wallDelta in 0.0..MAX_UNOBSERVED_GAP_MILLIS.toDouble()
-        // Never credit more than the wall clock shows, and never more than a since-boot proof allows. Only across
-        // a reboot (or with no proof at all) may an unverified wall gap of up to 7 days be credited, as before.
-        val creditMillis: Double? = when {
-            wallDelta == null || wallDelta < 0 -> null
-            processProof != null -> minOf(wallDelta, processProof)
-            uptimeProof != null && !rebooted -> minOf(wallDelta, uptimeProof)
-            uptimeProof != null && unverifiedGapAllowed -> wallDelta
-            uptimeProof != null -> minOf(wallDelta, uptimeProof)
-            unverifiedGapAllowed -> wallDelta
-            else -> null
-        }
+        // Both proofs are lower bounds; the larger one is still a lower bound. The wall clock may
+        // reduce this amount, never increase it. In particular there is no wall-only/reboot exception.
+        val proof = listOfNotNull(processProof, uptimeProof).maxOrNull()
+        val creditMillis = if (wallDelta != null && wallDelta >= 0 && proof != null)
+            minOf(wallDelta, proof) else null
         // A deletion while the wall clock was behind the retained observation must never
         // inherit time from before that deletion when the clock later catches up.
         val recoveringRollback = rollbackPending && plausible && !belowLastSeen
@@ -234,21 +212,18 @@ class NotesTrash internal constructor(
             persisted >= EARLIEST_DELETED_AT && creditMillis != null
         // A failed write leaves the durable observation unchanged, so recomputation is safe.
         val credit = creditMillis?.takeIf { usable }?.coerceIn(0.0, retentionMillis.toDouble())?.toLong() ?: 0L
-        // Existing records without a credit field are migrated using the last previously recorded
-        // observation, not the current wall clock. No observation/suspended state means zero credit.
+        // Previous pre-release records may contain wall-only credit. Its provenance is unknown.
+        // Requalify once, without destroying or re-dating any existing note.
         val dated = items.map { original ->
-            val anchor = original.retentionAnchorAt ?: original.deletedAt
-            val base = original.retentionElapsedMillis ?: if (!clockSuspended &&
-                persisted != null && anchor >= EARLIEST_DELETED_AT && persisted >= anchor) {
-                (persisted - anchor).coerceAtMost(retentionMillis)
-            } else 0L
+            val verified = original.retentionCreditVerified
+            val base = if (verified) (original.retentionElapsedMillis ?: 0L) else 0L
             withPlausibleTime(original, now).copy(
-                retentionElapsedMillis = (base.coerceIn(0, retentionMillis) + credit).coerceAtMost(retentionMillis),
+                retentionElapsedMillis = (base.coerceIn(0, retentionMillis) +
+                    if (verified) credit else 0L).coerceAtMost(retentionMillis),
+                retentionCreditVerified = true,
             )
         }
-        // The wall clock disagrees with a since-boot proof (set forward, or behind real progress): only the proven
-        // time is credited, and automatic removal waits until the clocks agree again.
-        val proof = processProof ?: uptimeProof
+        // The wall clock disagrees with a lower-bound proof: never let its larger value authorize deletion.
         val disagrees = proof != null && wallDelta != null &&
             (if (processProof == null && rebooted) wallDelta < proof - CLOCK_SKEW_MILLIS else abs(wallDelta - proof) > CLOCK_SKEW_MILLIS)
         val suspect = !plausible || belowLastSeen || (!usable && items.isNotEmpty()) || (disagrees && items.isNotEmpty())
@@ -273,6 +248,9 @@ class NotesTrash internal constructor(
     internal fun canDeferBookkeeping(candidate: List<TrashedNote>, plan: TrashClockPlan, now: Long): Boolean {
         val seen = lastSeenAt ?: return false
         if (plan.suspended != clockSuspended || plan.rollbackPending != rollbackPending) return false
+        // With no comparable uptime, establish a durable process observation instead of repeatedly
+        // deferring the first sample (otherwise an active iOS session could never earn credit).
+        if (sample == null && (lastBoot == null || plan.boot?.bootSession != lastBoot?.bootSession)) return false
         if (now - seen !in 0 until BOOKKEEPING_INTERVAL_MILLIS) return false
         return candidate.size == items.size &&
             candidate.zip(items).all { (next, old) -> next.copy(retentionElapsedMillis = old.retentionElapsedMillis) == old }
@@ -350,6 +328,10 @@ class NotesTrash internal constructor(
                     ?.let { NoteJson.requireTimestamp(item, "retentionAnchorAt") },
                 retentionElapsedMillis = item["retentionElapsedMillis"]?.takeUnless { it is JsonNull }
                     ?.let { NoteJson.requireTimestamp(item, "retentionElapsedMillis").also { age -> require(age >= 0) } },
+                retentionCreditVerified = item["retentionCreditVerified"]?.let {
+                    require(it is JsonPrimitive && !it.isString && it.booleanOrNull != null) { "Invalid retentionCreditVerified" }
+                    it.booleanOrNull == true
+                } ?: false,
             )
         }
         require(parsed.map { it.trashId }.toSet().size == parsed.size) { "Duplicate trash ids" }
@@ -378,7 +360,6 @@ class NotesTrash internal constructor(
         const val EARLIEST_DELETED_AT = 1_577_836_800_000L
         private const val MAX_RETENTION_DAYS = 3650
         private const val CLOCK_SKEW_MILLIS = 5 * 60 * 1_000L
-        private const val MAX_UNOBSERVED_GAP_MILLIS = 7 * DAY_MILLIS
         private const val BOOKKEEPING_INTERVAL_MILLIS = 60 * 60 * 1_000L
         private const val FILE_VERSION = 1
     }

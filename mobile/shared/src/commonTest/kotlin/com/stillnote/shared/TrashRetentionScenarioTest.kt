@@ -112,13 +112,54 @@ class TrashRetentionScenarioTest {
     }
 
     @Test
-    fun aShortRebootGapIsCreditedAsBefore() {
+    fun aShortRebootGapCreditsOnlyTheProvenPostBootTime() {
         deleteNew("짧은 재부팅")
         pass(2 * day)
         reboot()
         pass(60_000)
         val app = launch()
-        assertEquals(28, app.trashRemainingDays(app.state.trashedNotes.single()))
+        assertEquals(60_000L, app.state.trashedNotes.single().retentionElapsedMillis)
+        assertEquals(30, app.trashRemainingDays(app.state.trashedNotes.single()))
+    }
+
+    @Test
+    fun repeatedShortForwardJumpsAcrossRebootsNeverCauseEarlyExpiry() {
+        val deleted = deleteNew("reboot wall jump")
+        repeat(12) {
+            reboot()
+            pass(60_000)
+            wall += 6 * day
+            val app = launch()
+            assertTrue(app.has("reboot wall jump"))
+            assertTrue(app.state.trashedNotes.single().retentionElapsedMillis!! <= real - deleted)
+        }
+    }
+
+    @Test
+    fun repeatedShortForwardJumpsWithoutUptimeNeverCauseEarlyExpiry() {
+        adapterAvailable = false
+        val deleted = deleteNew("missing uptime wall jump")
+        repeat(12) {
+            pass(60_000)
+            wall += 6 * day
+            val app = launch()
+            assertTrue(app.has("missing uptime wall jump"))
+            assertEquals(0L, app.state.trashedNotes.single().retentionElapsedMillis)
+        }
+        assertTrue(real - deleted < day)
+    }
+
+    @Test
+    fun oldUnverifiedCreditCannotAuthorizeExpiry() {
+        val note = """{"id":"n","title":"t","body":"old credit","createdAt":1,"updatedAt":2,"pinned":false}"""
+        trashFile.data = """{"version":1,"items":[{"trashId":"t1","note":$note,"deletedAt":${start - 40 * day},"retentionElapsedMillis":${30 * day}}],"lastSeenAt":$start,"bootSession":"synthetic-uptime","bootElapsedMillis":$uptime}"""
+        val app = launch()
+        assertTrue(app.has("old credit"))
+        assertEquals(0L, app.state.trashedNotes.single().retentionElapsedMillis)
+        assertTrue(app.state.trashedNotes.single().retentionCreditVerified)
+        pass(14 * day)
+        val next = launch()
+        assertEquals(16, next.trashRemainingDays(next.state.trashedNotes.single()))
     }
 
     @Test
@@ -209,14 +250,14 @@ class TrashRetentionScenarioTest {
     }
 
     @Test
-    fun anUnavailableSinceBootClockFallsBackToTheSevenDayRule() {
+    fun anUnavailableSinceBootClockDoesNotCreditWallOnlyGaps() {
         adapterThrows = true
         deleteNew("증빙 오류")
         pass(5 * day)
         val app = launch()
-        assertEquals(25, app.trashRemainingDays(app.state.trashedNotes.single()))
+        assertEquals(30, app.trashRemainingDays(app.state.trashedNotes.single()))
         pass(10 * day)
-        assertEquals(25, launch().let { it.trashRemainingDays(it.state.trashedNotes.single()) })
+        assertEquals(30, launch().let { it.trashRemainingDays(it.state.trashedNotes.single()) })
     }
 
     @Test
@@ -235,8 +276,8 @@ class TrashRetentionScenarioTest {
         trashFile.data = """{"version":1,"items":[{"trashId":"t1","note":$note,"deletedAt":${start - 10 * day}}],"lastSeenAt":${start - 4 * day}}"""
         val app = launch()
         val item = app.state.trashedNotes.single()
-        // Credit up to the last recorded observation (6 days) plus the 4-day gap since (within 7 days).
-        assertEquals(20, app.trashRemainingDays(item))
+        // Historical wall-only observations cannot prove elapsed time.
+        assertEquals(30, app.trashRemainingDays(item))
 
         trashFile.data = """{"version":1,"items":[{"trashId":"t1","note":$note,"deletedAt":${start - 10 * day}}]}"""
         val noObservation = launch()
