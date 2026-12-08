@@ -8,7 +8,10 @@ import kotlin.time.Clock
 import kotlin.uuid.Uuid
 
 /** Call the store and its observers on the platform's main/UI thread. */
-class NotesStore(private val storage: NotesStorage) {
+class NotesStore(private val storage: NotesStorage, private val trash: NotesTrash?) {
+    /** Without a trash, deleting is permanent (with the in-session undo), exactly as before. */
+    constructor(storage: NotesStorage) : this(storage, null)
+
     private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
     private var notes = emptyList<Note>()
     private var activeId: String? = null
@@ -23,12 +26,16 @@ class NotesStore(private val storage: NotesStorage) {
     private var deletedIndex = 0
     private var nextObserverToken = 0
     private val observers = linkedMapOf<Int, NotesObserver>()
+    private var deletedTrashId: String? = null
+    private var listedTrashSource: Pair<List<Note>, List<TrashedNote>>? = null
+    private var listedTrashCache = emptyList<TrashedNote>()
 
     var state: NotesState = snapshot()
         private set
 
     init {
         load()
+        if (cleanUpTrash() != null) publish()
     }
 
     fun addObserver(observer: NotesObserver): Int {
@@ -176,18 +183,27 @@ class NotesStore(private val storage: NotesStorage) {
         val index = notes.indexOfFirst { it.id == id }
         if (index < 0) return
         val candidate = notes.filter { it.id != id }
+        // With a trash, the note is written there first; the notes file changes only afterwards. If that
+        // second write fails, the entry is not rolled back (a write that reports failure may still have
+        // replaced the file, and the entry would then be the only copy on disk): it names the note's id in
+        // restoredAs, so while the note is in the list it is a leftover, hidden and removed at the next start.
+        val trashId = if (trash == null) null else moveToTrash(notes[index]) ?: run {
+            publish()
+            return
+        }
         if (!persist(candidate)) {
             publish()
             return
         }
         deletedNote = notes[index]
         deletedIndex = index
+        deletedTrashId = trashId
         notes = candidate
         if (activeId == id) {
             draft = notes.maxByOrNull { it.updatedAt }
             activeId = draft?.id
         }
-        message = "메모를 삭제했어요."
+        message = if (trashId != null) "메모를 휴지통으로 옮겼어요." else "메모를 삭제했어요."
         publish()
     }
 
@@ -197,6 +213,12 @@ class NotesStore(private val storage: NotesStorage) {
         if (notes.any { it.id == note.id }) {
             deletedNote = null
             message = "이 메모는 이미 목록에 있어요."
+            publish()
+            return
+        }
+        val trashId = deletedTrashId
+        if (trash != null && trashId != null && !claimId(trash, trashId, note.id)) {
+            message = "메모를 되돌리지 못했어요. 다시 시도해 주세요."
             publish()
             return
         }
@@ -210,6 +232,8 @@ class NotesStore(private val storage: NotesStorage) {
             publish()
             return
         }
+        trashId?.let(::removeTrashEntry)
+        deletedTrashId = null
         deletedNote = null
         draft = note
         message = "메모를 복원했어요."
@@ -237,6 +261,108 @@ class NotesStore(private val storage: NotesStorage) {
 
     fun exportBackup(): String = json.encodeToString(notes)
 
+    /**
+     * Puts a trashed note back. An entry whose note is already live again (a leftover of an earlier
+     * restore or delete) is only cleared. If a different note uses the same id, the note is restored as a
+     * copy with a new id: nothing is overwritten. The entry names the id it is restored under before the
+     * notes file changes, so a failed or interrupted restore never shows it again or restores it twice.
+     */
+    fun restoreFromTrash(trashId: String): Boolean {
+        if (!canWrite()) return false
+        val bin = trash ?: return false
+        if (bin.loadFailed) return trashUnavailable()
+        val item = bin.items.find { it.trashId == trashId } ?: return false
+        var restored: Note? = null
+        if (item.trashId !in leftoverTrashIds(listOf(item))) {
+            restored = if (notes.none { it.id == item.note.id }) {
+                item.note
+            } else {
+                item.note.copy(id = item.restoredAs?.takeIf { it != item.note.id } ?: Uuid.random().toString())
+            }
+            if (!claimId(bin, trashId, restored.id)) {
+                message = "메모를 복원하지 못했어요. 다시 시도해 주세요."
+                publish()
+                return false
+            }
+            val candidate = notes + restored
+            if (!persist(candidate)) {
+                publish()
+                return false
+            }
+            notes = candidate
+        }
+        if (deletedTrashId == trashId) {
+            deletedNote = null
+            deletedTrashId = null
+        }
+        val cleared = removeTrashEntry(trashId)
+        message = when {
+            !cleared -> "메모를 복원했지만 휴지통 목록을 정리하지 못했어요."
+            restored == null -> "이미 목록에 있는 메모예요. 휴지통에서 정리했어요."
+            restored.id != item.note.id -> "같은 메모가 이미 있어 사본으로 복원했어요."
+            else -> "메모를 복원했어요."
+        }
+        publish()
+        return true
+    }
+
+    /** Permanent. The platform UI must ask for confirmation first. */
+    fun deleteFromTrash(trashId: String): Boolean {
+        val bin = trash ?: return false
+        if (bin.loadFailed) return trashUnavailable()
+        if (bin.items.none { it.trashId == trashId }) return false
+        return replaceTrash(bin, bin.items.filter { it.trashId != trashId }, "메모를 영구 삭제했어요.")
+    }
+
+    /** Permanent. The platform UI must ask for confirmation first. */
+    fun emptyTrash(): Boolean {
+        val bin = trash ?: return false
+        if (bin.loadFailed) return trashUnavailable()
+        if (bin.items.isEmpty()) return true
+        return replaceTrash(bin, emptyList(), "휴지통을 비웠어요.")
+    }
+
+    /**
+     * Removes entries older than the retention period and returns how many. Also runs when the store is
+     * created. Leftover copies of live notes are dropped at the same time but are not counted.
+     */
+    fun purgeExpiredTrash(): Int {
+        val removed = cleanUpTrash() ?: return 0
+        publish()
+        return removed
+    }
+
+    fun retryTrashLoad() {
+        val bin = trash ?: return
+        if (!bin.reload()) {
+            message = "휴지통을 읽을 수 없어요."
+        } else {
+            cleanUpTrash()
+            message = null
+        }
+        publish()
+    }
+
+    /**
+     * Gives up an unreadable trash file so deleting works again; its old content is lost. Permanent: the
+     * platform UI must explain this and ask for confirmation first.
+     */
+    fun discardUnreadableTrash(): Boolean {
+        val bin = trash ?: return false
+        if (!bin.loadFailed) return true
+        if (!bin.discardUnreadable()) {
+            message = "휴지통을 초기화하지 못했어요. 다시 시도해 주세요."
+            publish()
+            return false
+        }
+        message = "휴지통을 초기화했어요."
+        publish()
+        return true
+    }
+
+    fun trashRemainingDays(item: TrashedNote): Int =
+        trash?.remainingDays(item, Clock.System.now().toEpochMilliseconds()) ?: 0
+
     fun importBackup(content: String) {
         if (!canWrite()) return
         val imported = try {
@@ -253,12 +379,22 @@ class NotesStore(private val storage: NotesStorage) {
             publish()
             return
         }
+        if (trash != null && !prepareTrashForImport(trash, additions)) {
+            publish()
+            return
+        }
         val previousNotes = notes
         notes = notes + additions
         if (!persist()) {
             notes = previousNotes
             publish()
             return
+        }
+        // Deleted notes that came back unchanged with the import are restored by it (best effort).
+        trash?.let { bin ->
+            val added = additions.toHashSet()
+            val restored = bin.items.filter { it.note in added }.mapTo(HashSet()) { it.trashId }
+            if (restored.isNotEmpty()) bin.persist(bin.items.filter { it.trashId !in restored })
         }
         if (activeId == null) {
             draft = additions.maxByOrNull { it.updatedAt }
@@ -314,6 +450,124 @@ class NotesStore(private val storage: NotesStorage) {
 
     private fun parseNotes(content: String): List<Note> = NoteJson.parseNoteArray(content)
 
+    /** Returns the new trash id, or null (with a message) when the note could not be written to the trash. */
+    private fun moveToTrash(note: Note): String? {
+        val bin = trash ?: return null
+        if (bin.loadFailed) {
+            message = "휴지통을 읽을 수 없어 메모를 삭제하지 않았어요."
+            return null
+        }
+        val now = Clock.System.now().toEpochMilliseconds()
+        // restoredAs = the note's own id: while the note is still in the list (the notes write failed or was
+        // interrupted) the entry is a leftover. Leftovers of this very note are replaced by the new entry.
+        val item = TrashedNote(Uuid.random().toString(), note, now, restoredAs = note.id)
+        val replaced = leftoverTrashIds(bin.items).filterTo(HashSet()) { id ->
+            bin.items.any { it.trashId == id && (it.note.id == note.id || it.restoredAs == note.id) }
+        }
+        if (!bin.persist(bin.items.filter { it.trashId !in replaced } + item)) {
+            message = "메모를 휴지통으로 옮기지 못했어요. 다시 시도해 주세요."
+            return null
+        }
+        return item.trashId
+    }
+
+    /**
+     * Entries whose note is in the list again, so they hold nothing the list does not: the note named by
+     * [TrashedNote.restoredAs] exists (a delete whose notes write failed or was interrupted, or a restore or
+     * undo whose clean-up failed), or a note with the same id and content exists. A different note that merely
+     * has the same content is never one of them. This holds after a restart too, because it is on disk.
+     */
+    private fun leftoverTrashIds(items: List<TrashedNote>): Set<String> {
+        if (items.isEmpty()) return emptySet()
+        val live = notes.associateBy { it.id }
+        return items.filter { item ->
+            item.restoredAs?.let(live::containsKey) == true || live[item.note.id] == item.note
+        }.mapTo(HashSet()) { it.trashId }
+    }
+
+    /**
+     * Before a note id becomes live through a restore or undo: [trashId] must name it in restoredAs (so a
+     * failed clean-up leaves a recognisable leftover), and no other entry may name it (or that other deleted
+     * version would be taken for a leftover). Writes only when something has to change.
+     */
+    private fun claimId(bin: NotesTrash, trashId: String, id: String): Boolean {
+        if (bin.loadFailed) return false
+        val needed = bin.items.any { (it.trashId == trashId) != (it.restoredAs == id) }
+        if (!needed) return true
+        return bin.persist(
+            bin.items.map {
+                when {
+                    it.trashId == trashId -> it.copy(restoredAs = id)
+                    it.restoredAs == id -> it.copy(restoredAs = null)
+                    else -> it
+                }
+            },
+        )
+    }
+
+    /**
+     * Imported notes can bring back ids of deleted notes. Before they are added, entries naming those ids
+     * stop naming them, so each keeps its deleted version instead of being taken for a leftover. This never
+     * removes anything: an entry identical to an imported note is removed only after the import is written.
+     * Held back while the trash is unreadable, because its entries cannot be checked.
+     */
+    private fun prepareTrashForImport(bin: NotesTrash, additions: List<Note>): Boolean {
+        if (bin.loadFailed) {
+            message = "휴지통을 읽을 수 없어 메모를 가져오지 않았어요. 휴지통을 다시 불러온 뒤 시도해 주세요."
+            return false
+        }
+        val incoming = additions.mapTo(HashSet()) { it.id }
+        if (bin.items.none { it.restoredAs in incoming }) return true
+        if (bin.persist(bin.items.map { if (it.restoredAs in incoming) it.copy(restoredAs = null) else it })) return true
+        message = "휴지통을 정리하지 못해 메모를 가져오지 않았어요. 다시 시도해 주세요."
+        return false
+    }
+
+    /** Best effort: if this write fails the entry stays a leftover (its note is live), hidden and removed at the next start. */
+    private fun removeTrashEntry(trashId: String): Boolean {
+        val bin = trash ?: return true
+        return bin.persist(bin.items.filter { it.trashId != trashId })
+    }
+
+    /**
+     * Drops expired entries and leftovers, and dates entries deleted under a reset clock again. Returns how
+     * many expired entries were removed, or null when nothing was written. Never runs while either file is
+     * unreadable.
+     */
+    private fun cleanUpTrash(): Int? {
+        val bin = trash ?: return null
+        if (loadFailed || bin.loadFailed) return null
+        val now = Clock.System.now().toEpochMilliseconds()
+        val leftovers = leftoverTrashIds(bin.items)
+        val dated = bin.items.map { bin.withPlausibleTime(it, now) }
+        val kept = dated.filter { !bin.isExpired(it, now) && it.trashId !in leftovers }
+        if (kept == bin.items) return null
+        val expired = dated.count { bin.isExpired(it, now) }
+        return if (bin.persist(kept)) expired else null
+    }
+
+    private fun replaceTrash(bin: NotesTrash, candidate: List<TrashedNote>, done: String): Boolean {
+        if (bin.loadFailed) return trashUnavailable()
+        if (!bin.persist(candidate)) {
+            message = "휴지통을 정리하지 못했어요. 다시 시도해 주세요."
+            publish()
+            return false
+        }
+        if (deletedTrashId != null && candidate.none { it.trashId == deletedTrashId }) {
+            deletedNote = null
+            deletedTrashId = null
+        }
+        message = done
+        publish()
+        return true
+    }
+
+    private fun trashUnavailable(): Boolean {
+        message = "휴지통을 읽을 수 없어요."
+        publish()
+        return false
+    }
+
     private fun snapshot(): NotesState {
         val foldedQuery = query.trim().lowercase()
         val visible = notes.sortedWith(compareByDescending<Note> { it.pinned }.thenByDescending { it.updatedAt })
@@ -330,7 +584,25 @@ class NotesStore(private val storage: NotesStorage) {
             loadFailed = loadFailed,
             message = message,
             canUndoDelete = deletedNote != null,
+            trashEnabled = trash != null,
+            trashedNotes = listedTrash(),
+            trashLoadFailed = trash?.loadFailed == true,
+            trashRetentionDays = trash?.retentionDays ?: NotesTrash.DEFAULT_RETENTION_DAYS,
         )
+    }
+
+    /**
+     * Newest deletion first, in the order entries were added (not by clock, which may have been wrong),
+     * without leftovers; startup removes those. Cached so that typing does not recompute it.
+     */
+    private fun listedTrash(): List<TrashedNote> {
+        val items = trash?.items.orEmpty()
+        val source = listedTrashSource
+        if (source != null && source.first === notes && source.second === items) return listedTrashCache
+        val leftovers = leftoverTrashIds(items)
+        listedTrashCache = items.asReversed().filter { it.trashId !in leftovers }
+        listedTrashSource = notes to items
+        return listedTrashCache
     }
 
     private fun hasUnsavedChanges(): Boolean =

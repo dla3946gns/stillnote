@@ -12,4 +12,11 @@ data class NotesState(
     val loadFailed: Boolean,
     val message: String?,
     val canUndoDelete: Boolean,
+    /** False when the platform created the store without a trash (deleting is then permanent, as before). */
+    val trashEnabled: Boolean = false,
+    /** Newest first. Never part of [notes], [visibleNotes], search results or JSON backups. */
+    val trashedNotes: List<TrashedNote> = emptyList(),
+    /** The trash file could not be read; it is not overwritten and deleting is held back. */
+    val trashLoadFailed: Boolean = false,
+    val trashRetentionDays: Int = NotesTrash.DEFAULT_RETENTION_DAYS,
 )
