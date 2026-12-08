@@ -56,11 +56,19 @@ internal data class TrashClockPlan(
     val boot: TrashElapsedReading?,
 )
 
-/** Optional platform-provided elapsed time with a reliable identity of the current boot session. */
+/**
+ * A reading of a platform clock that counts time since boot, including sleep, and that the user cannot set
+ * (Android `SystemClock.elapsedRealtime`, Darwin `CLOCK_MONOTONIC`).
+ *
+ * [bootSession] names the clock that produced [elapsedMillis]; readings are compared only when it is equal.
+ * It need not identify the boot: the clock restarts at every boot, so a smaller reading than the stored one
+ * proves a reboot in between (and that at least [elapsedMillis] has passed since), and a larger one proves at
+ * least the difference has passed. Either way the credit is a lower bound on real time, never more.
+ */
 data class TrashElapsedReading(val bootSession: String, val elapsedMillis: Long)
 
 fun interface TrashElapsedClock {
-    /** Return null when a boot session cannot be reliably identified. Never derive it from wall time. */
+    /** Return null when no such clock is available. Never derive the reading from wall time. */
     fun read(): TrashElapsedReading?
 }
 
@@ -87,7 +95,7 @@ class NotesTrash internal constructor(
     private val storage = VerifiedNotesStorage(storage)
     internal val writeUncertain: Boolean get() = storage.writeUncertain
     constructor(storage: NotesStorage, retentionDays: Int) : this(
-        storage, retentionDays, { Clock.System.now().toEpochMilliseconds() }, monotonicClock(),
+        storage, retentionDays, { Clock.System.now().toEpochMilliseconds() }, monotonicClock(), platformUptimeClock(),
     )
     constructor(storage: NotesStorage) : this(storage, DEFAULT_RETENTION_DAYS)
     constructor(storage: NotesStorage, retentionDays: Int, bootClock: TrashElapsedClock) : this(
@@ -195,28 +203,37 @@ class NotesTrash internal constructor(
             catch (_: Exception) { null }
         val savedBoot = lastBoot
         val wallDelta = persisted?.let { now.toDouble() - it.toDouble() }
-        val sameBoot = boot != null && savedBoot != null && boot.bootSession == savedBoot.bootSession
-        val proofDelta = when {
-            sameBoot -> boot!!.elapsedMillis.toDouble() - savedBoot!!.elapsedMillis.toDouble()
-            prior != null && persisted == prior.first -> elapsed.toDouble() - prior.second.toDouble()
+        // Same process: the monotonic clock gives the exact time since the observation it was paired with.
+        val processProof = prior?.takeIf { persisted == it.first }?.let { elapsed.toDouble() - it.second.toDouble() }
+            ?.takeIf { it >= 0 }
+        // Since-boot clock: a larger reading proves at least the difference has passed (exactly, if there was no
+        // reboot); a smaller one proves a reboot, so at least the current reading has passed.
+        val comparableUptime = boot != null && savedBoot != null && boot.bootSession == savedBoot.bootSession
+        val rebooted = comparableUptime && boot.elapsedMillis < savedBoot.elapsedMillis
+        val uptimeProof = if (!comparableUptime) null else if (rebooted) {
+            boot.elapsedMillis.toDouble()
+        } else {
+            boot.elapsedMillis.toDouble() - savedBoot.elapsedMillis.toDouble()
+        }
+        val unverifiedGapAllowed = wallDelta != null && wallDelta in 0.0..MAX_UNOBSERVED_GAP_MILLIS.toDouble()
+        // Never credit more than the wall clock shows, and never more than a since-boot proof allows. Only across
+        // a reboot (or with no proof at all) may an unverified wall gap of up to 7 days be credited, as before.
+        val creditMillis: Double? = when {
+            wallDelta == null || wallDelta < 0 -> null
+            processProof != null -> minOf(wallDelta, processProof)
+            uptimeProof != null && !rebooted -> minOf(wallDelta, uptimeProof)
+            uptimeProof != null && unverifiedGapAllowed -> wallDelta
+            uptimeProof != null -> minOf(wallDelta, uptimeProof)
+            unverifiedGapAllowed -> wallDelta
             else -> null
         }
-        val trustedProof = proofDelta != null && wallDelta != null && proofDelta >= 0 &&
-            wallDelta >= 0 && abs(wallDelta - proofDelta) <= CLOCK_SKEW_MILLIS
-        val boundedFallback = proofDelta == null && wallDelta != null &&
-            wallDelta in 0.0..MAX_UNOBSERVED_GAP_MILLIS.toDouble()
         // A deletion while the wall clock was behind the retained observation must never
         // inherit time from before that deletion when the clock later catches up.
         val recoveringRollback = rollbackPending && plausible && !belowLastSeen
         val usable = plausible && !belowLastSeen && !recoveringRollback && persisted != null &&
-            persisted >= EARLIEST_DELETED_AT && (trustedProof || boundedFallback)
-        // Never credit more than either clock's elapsed time when there is independent evidence.
+            persisted >= EARLIEST_DELETED_AT && creditMillis != null
         // A failed write leaves the durable observation unchanged, so recomputation is safe.
-        val credit = if (usable) {
-            val observed = wallDelta!!
-            (if (trustedProof) minOf(observed, proofDelta!!) else observed)
-                .coerceIn(0.0, retentionMillis.toDouble()).toLong()
-        } else 0L
+        val credit = creditMillis?.takeIf { usable }?.coerceIn(0.0, retentionMillis.toDouble())?.toLong() ?: 0L
         // Existing records without a credit field are migrated using the last previously recorded
         // observation, not the current wall clock. No observation/suspended state means zero credit.
         val dated = items.map { original ->
@@ -229,7 +246,12 @@ class NotesTrash internal constructor(
                 retentionElapsedMillis = (base.coerceIn(0, retentionMillis) + credit).coerceAtMost(retentionMillis),
             )
         }
-        val suspect = !plausible || belowLastSeen || (!usable && items.isNotEmpty())
+        // The wall clock disagrees with a since-boot proof (set forward, or behind real progress): only the proven
+        // time is credited, and automatic removal waits until the clocks agree again.
+        val proof = processProof ?: uptimeProof
+        val disagrees = proof != null && wallDelta != null &&
+            (if (processProof == null && rebooted) wallDelta < proof - CLOCK_SKEW_MILLIS else abs(wallDelta - proof) > CLOCK_SKEW_MILLIS)
+        val suspect = !plausible || belowLastSeen || (!usable && items.isNotEmpty()) || (disagrees && items.isNotEmpty())
         val suspended = suspect || ((clockSuspended || pendingClockAnomaly) && credit == 0L)
         val nextRollback = belowLastSeen || !plausible || (rollbackPending && !recoveringRollback)
         if (suspect) pendingClockAnomaly = true
@@ -241,6 +263,19 @@ class NotesTrash internal constructor(
         return TrashClockPlan(dated, seen, suspended, nextRollback, usable && !suspended,
             seen != lastSeenAt || suspended != clockSuspended || nextRollback != rollbackPending || nextBoot != lastBoot,
             nextSample, nextBoot)
+    }
+
+    /**
+     * True when [candidate] differs from [items] only in retention credit, the clock state is unchanged and the
+     * durable observation is less than an hour old. The write can then wait: credit is always recomputed from
+     * the durable observation, so nothing is lost and nothing is counted twice.
+     */
+    internal fun canDeferBookkeeping(candidate: List<TrashedNote>, plan: TrashClockPlan, now: Long): Boolean {
+        val seen = lastSeenAt ?: return false
+        if (plan.suspended != clockSuspended || plan.rollbackPending != rollbackPending) return false
+        if (now - seen !in 0 until BOOKKEEPING_INTERVAL_MILLIS) return false
+        return candidate.size == items.size &&
+            candidate.zip(items).all { (next, old) -> next.copy(retentionElapsedMillis = old.retentionElapsedMillis) == old }
     }
 
     /**
@@ -344,6 +379,7 @@ class NotesTrash internal constructor(
         private const val MAX_RETENTION_DAYS = 3650
         private const val CLOCK_SKEW_MILLIS = 5 * 60 * 1_000L
         private const val MAX_UNOBSERVED_GAP_MILLIS = 7 * DAY_MILLIS
+        private const val BOOKKEEPING_INTERVAL_MILLIS = 60 * 60 * 1_000L
         private const val FILE_VERSION = 1
     }
 }

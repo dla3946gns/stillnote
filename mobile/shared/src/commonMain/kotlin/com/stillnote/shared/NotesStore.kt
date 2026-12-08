@@ -581,6 +581,7 @@ class NotesStore(storage: NotesStorage, private val trash: NotesTrash?) {
         val kept = dated.filter { !(clock.expiryAllowed && bin.isExpired(it, now)) && it.trashId !in leftovers }
         if (kept == bin.items && !(bin.items.isNotEmpty() && clock.metadataChanged)) return null
         val expired = if (clock.expiryAllowed) dated.count { bin.isExpired(it, now) && it.trashId !in leftovers } else 0
+        if (bin.canDeferBookkeeping(kept, clock, now)) return null
         if (!bin.persist(kept, clock)) return null
         if (deletedTrashId != null && kept.none { it.trashId == deletedTrashId }) {
             deletedNote = null

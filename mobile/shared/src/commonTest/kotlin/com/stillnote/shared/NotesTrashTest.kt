@@ -800,7 +800,7 @@ class NotesTrashTest {
         assertEquals(listOf("나중에 삭제", "먼저 삭제"), store.state.trashedNotes.map { it.note.body })
         val first = store.state.trashedNotes.last()
         assertTrue(first.deletedAt <= now()) // not the note's own future timestamp
-        assertTrue(NotesTrash(FakeFile()).isExpired(first, now() + 31 * NotesTrash.DAY_MILLIS))
+        assertEquals(0L, first.retentionElapsedMillis) // retention is counted from the deletion, not the note
     }
 
     @Test
@@ -815,7 +815,8 @@ class NotesTrashTest {
 
         assertTrue(store.state.notes.isEmpty())
         assertEquals(listOf(item), store.state.trashedNotes)
-        assertEquals(listOf(item), store().state.trashedNotes)
+        // After a restart only the retention credit may have grown (by the real time that passed).
+        assertEquals(listOf(item.trashId to item.note), store().state.trashedNotes.map { it.trashId to it.note })
     }
 
     @Test
