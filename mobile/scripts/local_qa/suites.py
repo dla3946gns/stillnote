@@ -535,6 +535,7 @@ def run_class(session: Session, handle: DeviceHandle, runner: str, test_class: s
         duration = round(time.monotonic() - start, 3)
         run = parsers.parse_instrumentation(completed.output)
         result = next((r for r in run.results if r.class_name == test_class and r.method == method), None)
+        exact_execution = len(run.results) == 1 and result is not None and run.single_execution_complete
         # Device assertion/crash strings can contain arbitrary user text; keep only known diagnostics.
         crash_detail = run.crash if handle.is_emulator else ''
         message = result.message if result is not None and handle.is_emulator else ''
@@ -545,6 +546,9 @@ def run_class(session: Session, handle: DeviceHandle, runner: str, test_class: s
         elif not run.completed or completed.returncode != 0:
             case.failed(f'Instrumentation did not complete (code={run.code}, adb exit={completed.returncode}'
                         f'{", " + crash_detail if crash_detail else ""})', duration_s=duration)
+        elif not exact_execution:
+            case.failed('Runner did not return exactly one complete execution of the requested test',
+                        duration_s=duration)
         elif result.status == 'skipped':
             case.skipped(message or 'assumption not met')
             case.duration_s = duration

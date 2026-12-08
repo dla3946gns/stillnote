@@ -110,6 +110,62 @@ class InstrumentationSafetyTests(unittest.TestCase):
                 suites.list_tests(handle, catalog.APP_RUNNER, 'com.example.Test')
         self.assertNotIn('PRIVATE NOTE', str(raised.exception))
 
+    def _run_single_with_output(self, raw):
+        session = make_session('Device')
+        cls = 'com.example.Test'
+        device = FakeAdb('R5CT123', tests={cls: {'ok': 'passed'}})
+        original = device.instrument
+        def instrument(runner, args, timeout):
+            if args.get('log') == 'true':
+                return original(runner, args, timeout)
+            return proc.Completed([], 0, raw, 0)
+        with mock.patch.object(device, 'instrument', side_effect=instrument):
+            cases = suites.run_class(session, suites.DeviceHandle(device, None, {}), catalog.APP_RUNNER,
+                                     cls, prefix='T', suite='regression', mode=Mode.INSTRUMENTED)
+        self.assertEqual(len(cases), 1)
+        return cases[0]
+
+    def test_requested_pass_with_unexpected_failure_fails(self):
+        raw = instrumentation_output('com.example.Test', {'ok': 'passed', 'other': 'failed'})
+        self.assertEqual(self._run_single_with_output(raw).status, Status.FAILED)
+
+    def test_requested_pass_with_unexpected_pass_fails(self):
+        raw = instrumentation_output('com.example.Test', {'ok': 'passed', 'other': 'passed'})
+        self.assertEqual(self._run_single_with_output(raw).status, Status.FAILED)
+
+    def test_requested_pass_with_other_class_fails(self):
+        raw = instrumentation_output('com.example.Test', {'ok': 'passed'})
+        extra = instrumentation_output('com.example.Other', {'ok': 'passed'})
+        raw = raw.split('INSTRUMENTATION_RESULT:', 1)[0] + extra
+        self.assertEqual(self._run_single_with_output(raw).status, Status.FAILED)
+
+    def test_duplicate_execution_fails(self):
+        raw = instrumentation_output('com.example.Test', {'ok': 'passed'})
+        raw = raw.split('INSTRUMENTATION_RESULT:', 1)[0] + raw
+        self.assertEqual(self._run_single_with_output(raw).status, Status.FAILED)
+
+    def test_duplicate_terminal_fails(self):
+        raw = instrumentation_output('com.example.Test', {'ok': 'passed'})
+        terminal = ('INSTRUMENTATION_STATUS: class=com.example.Test\n'
+                    'INSTRUMENTATION_STATUS: test=ok\nINSTRUMENTATION_STATUS_CODE: 0\n')
+        raw = raw.replace('INSTRUMENTATION_RESULT:', terminal + 'INSTRUMENTATION_RESULT:', 1)
+        self.assertEqual(self._run_single_with_output(raw).status, Status.FAILED)
+
+    def test_single_execution_requires_advertised_count_one(self):
+        raw = instrumentation_output('com.example.Test', {'ok': 'passed'})
+        raw = raw.replace('INSTRUMENTATION_STATUS: class=', 'INSTRUMENTATION_STATUS: numtests=2\nINSTRUMENTATION_STATUS: class=')
+        self.assertEqual(self._run_single_with_output(raw).status, Status.FAILED)
+
+    def test_single_valid_pass_and_assumption(self):
+        self.assertEqual(self._run_single_with_output(
+            instrumentation_output('com.example.Test', {'ok': 'passed'})).status, Status.PASSED)
+        self.assertEqual(self._run_single_with_output(
+            instrumentation_output('com.example.Test', {'ok': 'assume-then-ok'})).status, Status.SKIPPED)
+
+    def test_single_missing_requested_result_fails(self):
+        self.assertEqual(self._run_single_with_output(
+            instrumentation_output('com.example.Test', {'other': 'passed'})).status, Status.FAILED)
+
     def test_physical_assertion_text_is_not_written_to_report(self):
         session = make_session('Device')
         device = FakeAdb('R5CT123', tests={'com.example.Test': {'bad': 'failed'}})

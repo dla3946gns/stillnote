@@ -27,6 +27,7 @@ class InstrumentationRun:
     crash: str = ''
     code: int | None = None
     discovery_complete: bool = False  # strict, exactly one complete result per discovered test
+    single_execution_complete: bool = False  # one invocation; valid assumption/ignored sequence allowed
 
 
 # AndroidJUnitRunner status codes
@@ -129,7 +130,19 @@ def parse_instrumentation(raw: str) -> InstrumentationRun:
         and result.status in ('passed', 'skipped')
         for name, result in results.items()
     )
-    return InstrumentationRun(list(results.values()), completed, crash, code, discovery_complete)
+    single_execution_complete = False
+    if completed and len(results) == 1 and (not advertised_counts or advertised_counts == {1}):
+        name = next(iter(results))
+        events = terminals.get(name, [])
+        # An ignored test may omit its start. An assumption (or failure) followed by OK
+        # is a runner convention, not a second execution; its stronger status is retained.
+        single_execution_complete = (
+            (starts.get(name, 0) == 1 and (
+                len(events) == 1 or events in ([_ASSUMPTION, _OK], [_FAILURE, _OK], [_ERROR, _OK])))
+            or (starts.get(name, 0) == 0 and events == [_IGNORED])
+        )
+    return InstrumentationRun(list(results.values()), completed, crash, code, discovery_complete,
+                              single_execution_complete)
 
 
 @dataclasses.dataclass
