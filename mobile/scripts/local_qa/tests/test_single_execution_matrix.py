@@ -125,6 +125,38 @@ class SingleExecutionMatrix(unittest.TestCase):
                                extra + 'INSTRUMENTATION_STATUS: ' + field, 1)
             self.assertEqual(self.run_with(raw), Status.FAILED)
 
+    def test_contradictory_or_malformed_current_index_never_passes(self):
+        good = output([(CLS, 'ok', START, 1), (CLS, 'ok', OK, 1)])
+        for index in ('2', '0', '-1', 'unknown'):
+            raw = good.replace('INSTRUMENTATION_STATUS: class=',
+                               f'INSTRUMENTATION_STATUS: current={index}\nINSTRUMENTATION_STATUS: class=')
+            self.assertEqual(self.run_with(raw), Status.FAILED)
+        raw = good.replace('INSTRUMENTATION_STATUS: class=',
+                           'INSTRUMENTATION_STATUS: current=1\nINSTRUMENTATION_STATUS: class=')
+        self.assertEqual(self.run_with(raw), Status.PASSED)
+
+    def test_malformed_reserved_protocol_line_never_passes(self):
+        good = output([(CLS, 'ok', START), (CLS, 'ok', OK)])
+        for line in ('INSTRUMENTATION_STATUS:', 'INSTRUMENTATION_STATUS:class=x',
+                     'INSTRUMENTATION_STATUS_CODE:0', 'INSTRUMENTATION_RESULT:stream=',
+                     'INSTRUMENTATION_CODE:-1'):
+            raw = good.replace('INSTRUMENTATION_RESULT:', line + '\nINSTRUMENTATION_RESULT:', 1)
+            self.assertEqual(self.run_with(raw), Status.FAILED)
+
+    def test_junit_summary_cannot_contradict_pass(self):
+        good = output([(CLS, 'ok', START), (CLS, 'ok', OK)])
+        for summary in ('FAILURES!!!\nTests run: 2,  Failures: 1',
+                        'Tests run: 1, Failures: 1', 'OK (2 tests)', 'OK (0 tests)'):
+            raw = good.replace('\nOK\n', '\n' + summary + '\n')
+            self.assertEqual(self.run_with(raw), Status.FAILED)
+        self.assertEqual(self.run_with(good.replace('\nOK\n', '\nOK (1 test)\n')), Status.PASSED)
+        skipped = output([(CLS, 'ok', IGNORED)]).replace('\nOK\n', '\nOK (0 tests)\n')
+        self.assertEqual(self.run_with(skipped), Status.SKIPPED)
+
+    def test_result_bundle_after_final_code_never_passes(self):
+        good = output([(CLS, 'ok', START), (CLS, 'ok', OK)])
+        self.assertEqual(self.run_with(good + 'INSTRUMENTATION_RESULT: stream=late\n'), Status.FAILED)
+
     def test_random_sequences_pass_only_on_exact_success(self):
         rng = random.Random(20261208)
         codes = [START, OK, ERROR, FAILURE, IGNORED, ASSUMPTION]

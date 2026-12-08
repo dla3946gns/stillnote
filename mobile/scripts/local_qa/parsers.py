@@ -51,10 +51,21 @@ def parse_instrumentation(raw: str) -> InstrumentationRun:
     code: int | None = None
     final_codes = 0
     advertised_counts: set[int] = set()
+    advertised_indices: set[int] = set()
+    result_stream: list[str] = []
+    in_result_stream = False
     crash = ''
     for line in raw.splitlines():
         line = line.rstrip('\r')
+        # Reserved runner fields must use the expected syntax, even after an otherwise valid result.
+        if any(line.startswith(prefix + ':') and not line.startswith(prefix + ': ')
+               for prefix in ('INSTRUMENTATION_STATUS', 'INSTRUMENTATION_STATUS_CODE',
+                              'INSTRUMENTATION_RESULT', 'INSTRUMENTATION_CODE')):
+            crash = crash or 'Malformed instrumentation protocol line'
+            in_result_stream = False
+            continue
         if line.startswith('INSTRUMENTATION_STATUS: '):
+            in_result_stream = False
             if final_codes:
                 crash = crash or 'Instrumentation status after final result'
             key, separator, value = line[len('INSTRUMENTATION_STATUS: '):].partition('=')
@@ -65,6 +76,7 @@ def parse_instrumentation(raw: str) -> InstrumentationRun:
             values[key] = value
             last_key = key
         elif line.startswith('INSTRUMENTATION_STATUS_CODE: '):
+            in_result_stream = False
             try:
                 status_code = int(line.split(':', 1)[1].strip())
             except ValueError:
@@ -78,6 +90,14 @@ def parse_instrumentation(raw: str) -> InstrumentationRun:
                     advertised_counts.add(int(values['numtests']))
                 except ValueError:
                     crash = crash or 'Malformed instrumentation test count'
+            if 'current' in values:
+                try:
+                    index = int(values['current'])
+                    if index < 1:
+                        raise ValueError('nonpositive index')
+                    advertised_indices.add(index)
+                except ValueError:
+                    crash = crash or 'Malformed instrumentation test index'
             cls, method = values.get('class', ''), values.get('test', '')
             name = f'{cls}#{method}'
             if not cls or not method:
@@ -105,11 +125,19 @@ def parse_instrumentation(raw: str) -> InstrumentationRun:
         elif line.startswith('INSTRUMENTATION_RESULT: '):
             if values:
                 crash = crash or 'Unterminated instrumentation status bundle'
-            key, _, value = line[len('INSTRUMENTATION_RESULT: '):].partition('=')
+            if final_codes:
+                crash = crash or 'Instrumentation result after final code'
+            key, separator, value = line[len('INSTRUMENTATION_RESULT: '):].partition('=')
+            if not separator or not key:
+                crash = crash or 'Malformed instrumentation result field'
+            in_result_stream = key == 'stream'
+            if in_result_stream:
+                result_stream.append(value)
             if key == 'shortMsg' and value:
                 crash = value
             last_key = None
         elif line.startswith('INSTRUMENTATION_CODE: '):
+            in_result_stream = False
             if values:
                 crash = crash or 'Unterminated instrumentation status bundle'
             final_codes += 1
@@ -119,6 +147,8 @@ def parse_instrumentation(raw: str) -> InstrumentationRun:
                 code = None
         elif line.startswith('INSTRUMENTATION_FAILED') or 'Process crashed' in line:
             crash = crash or line.strip()
+        elif in_result_stream:
+            result_stream.append(line)
         elif last_key is not None:
             values[last_key] = values.get(last_key, '') + '\n' + line
     if values:
@@ -130,9 +160,15 @@ def parse_instrumentation(raw: str) -> InstrumentationRun:
             cls, method = name.split('#', 1)
             results[name] = InstrumentedResult(cls, method, 'failed', crash)
     completed = code == _RESULT_OK and final_codes == 1 and not crash
+    # The JUnit summary is optional. If supplied, explicit failures cannot support PASS,
+    # and a reported successful test count must agree with a single successful execution.
+    summary = '\n'.join(result_stream)
+    summary_failed = bool(re.search(r'(?m)^\s*FAILURES!!!\s*$', summary)) or any(
+        int(count) > 0 for count in re.findall(r'(?m)^\s*Tests run:\s*\d+,\s*Failures:\s*(\d+)', summary))
+    summary_pass_counts = {int(count) for count in re.findall(r'(?m)^\s*OK \((\d+) tests?\)\s*$', summary)}
     # Ignored tests can have a terminal event without a start. Duplicate terminal events
     # are tolerated in normal execution (e.g. assumption then OK), never for discovery.
-    discovery_complete = (completed and bool(results)
+    discovery_complete = (completed and not summary_failed and bool(results)
                           and (not advertised_counts or advertised_counts == {len(results)})) and all(
         len(terminals.get(name, [])) == 1
         and (starts.get(name, 0) == 1 or (
@@ -141,12 +177,15 @@ def parse_instrumentation(raw: str) -> InstrumentationRun:
         for name, result in results.items()
     )
     single_execution_complete = False
-    if completed and len(results) == 1 and (not advertised_counts or advertised_counts == {1}):
+    if (completed and not summary_failed and len(results) == 1
+            and (not advertised_counts or advertised_counts == {1})
+            and (not advertised_indices or advertised_indices == {1})):
         name = next(iter(results))
         events = terminals.get(name, [])
+        summary_matches = (results[name].status != 'passed' or not summary_pass_counts or summary_pass_counts == {1})
         # An ignored test may omit its start. An assumption (or failure) followed by OK
         # is a runner convention, not a second execution; its stronger status is retained.
-        single_execution_complete = (
+        single_execution_complete = summary_matches and (
             (starts.get(name, 0) == 1 and (
                 len(events) == 1 or events in ([_ASSUMPTION, _OK], [_FAILURE, _OK], [_ERROR, _OK])))
             or (starts.get(name, 0) == 0 and events == [_IGNORED])
