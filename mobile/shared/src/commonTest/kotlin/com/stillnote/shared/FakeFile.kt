@@ -27,6 +27,7 @@ internal class FakeFile(var data: String? = null, private val disk: FakeDisk? = 
         }
         writes++
         data = content
+        disk?.afterWrite()
         if (failAfterWrite) {
             failAfterWrite = false
             if (failReadAfterWrite) failRead = true
@@ -42,12 +43,29 @@ internal class SimulatedCrash : Error("simulated process death")
 internal class FakeDisk {
     private var attempts = 0
     private var crashAt = Int.MAX_VALUE
+    private var crashAfter = Int.MAX_VALUE
 
     fun file(data: String? = null) = FakeFile(data, this)
 
     fun beforeWrite() {
         if (attempts >= crashAt) throw SimulatedCrash()
         attempts++
+    }
+
+    fun afterWrite() {
+        if (attempts - 1 >= crashAfter) throw SimulatedCrash()
+    }
+
+    fun crashingAfter(k: Int, operation: () -> Unit): Boolean {
+        crashAfter = attempts + k
+        return try {
+            operation()
+            false
+        } catch (_: SimulatedCrash) {
+            true
+        } finally {
+            crashAfter = Int.MAX_VALUE
+        }
     }
 
     /** Runs [operation] with the process dying at its [k]-th write (0-based). Returns true if it died. */

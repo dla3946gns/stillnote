@@ -1,4 +1,4 @@
-@file:OptIn(kotlinx.serialization.ExperimentalSerializationApi::class)
+@file:OptIn(kotlinx.serialization.ExperimentalSerializationApi::class, kotlin.time.ExperimentalTime::class)
 
 package com.stillnote.shared
 
@@ -6,6 +6,11 @@ import kotlinx.serialization.EncodeDefault
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.booleanOrNull
+import kotlinx.serialization.json.JsonPrimitive
+import kotlin.math.abs
+import kotlin.time.Clock
+import kotlin.time.TimeSource
 
 /**
  * A deleted note kept for [NotesTrash.retentionDays]. [trashId] identifies the entry, so two deleted
@@ -22,10 +27,30 @@ data class TrashedNote(
     val note: Note,
     val deletedAt: Long,
     @EncodeDefault(EncodeDefault.Mode.NEVER) val restoredAs: String? = null,
+    /** Separate retention anchor: the recorded deletion date need not be rewritten after a clock jump. */
+    @EncodeDefault(EncodeDefault.Mode.NEVER) val retentionAnchorAt: Long? = null,
 )
 
 @Serializable
-private data class TrashFile(val version: Int, val items: List<TrashedNote>)
+private data class TrashFile(
+    val version: Int,
+    val items: List<TrashedNote>,
+    @EncodeDefault(EncodeDefault.Mode.NEVER) val lastSeenAt: Long? = null,
+    @EncodeDefault(EncodeDefault.Mode.NEVER) val clockSuspended: Boolean = false,
+)
+
+internal data class TrashClockPlan(
+    val items: List<TrashedNote>,
+    val seenAt: Long?,
+    val suspended: Boolean,
+    val expiryAllowed: Boolean,
+    val metadataChanged: Boolean,
+)
+
+private fun monotonicClock(): () -> Long {
+    val origin = TimeSource.Monotonic.markNow()
+    return { origin.elapsedNow().inWholeMilliseconds }
+}
 
 /**
  * Trash persistence in its own file (for example `stillnote-trash.json`), separate from the notes file,
@@ -35,10 +60,26 @@ private data class TrashFile(val version: Int, val items: List<TrashedNote>)
  * An unreadable or newer-format trash file sets [loadFailed]; it is then never overwritten unless the user
  * explicitly gives it up ([discardUnreadable]). Call on the same main/UI thread as [NotesStore].
  */
-class NotesTrash(storage: NotesStorage, val retentionDays: Int) {
+class NotesTrash internal constructor(
+    storage: NotesStorage,
+    val retentionDays: Int,
+    private val wallClock: () -> Long,
+    private val elapsedClock: () -> Long,
+) {
     private val storage = VerifiedNotesStorage(storage)
     internal val writeUncertain: Boolean get() = storage.writeUncertain
+    constructor(storage: NotesStorage, retentionDays: Int) : this(
+        storage, retentionDays, { Clock.System.now().toEpochMilliseconds() }, monotonicClock(),
+    )
     constructor(storage: NotesStorage) : this(storage, DEFAULT_RETENTION_DAYS)
+
+    private var lastSeenAt: Long? = null
+    private var clockSuspended = false
+    private var sample: Pair<Long, Long>? = null
+    private var pendingClockAnomaly = false
+
+    internal fun now(): Long = wallClock()
+    val retentionDeferred: Boolean get() = clockSuspended || pendingClockAnomaly
 
     var items: List<TrashedNote> = emptyList()
         private set
@@ -56,7 +97,12 @@ class NotesTrash(storage: NotesStorage, val retentionDays: Int) {
     /** Re-reads the file. Returns false (and blocks every write) when it cannot be read or parsed. */
     fun reload(): Boolean {
         try {
-            items = storage.read()?.let(::parse).orEmpty()
+            val loaded = storage.read()?.let(::parse) ?: TrashFile(FILE_VERSION, emptyList())
+            items = loaded.items
+            lastSeenAt = loaded.lastSeenAt
+            clockSuspended = loaded.clockSuspended
+            sample = null
+            pendingClockAnomaly = false
             loadFailed = false
         } catch (_: Exception) {
             items = emptyList()
@@ -69,8 +115,11 @@ class NotesTrash(storage: NotesStorage, val retentionDays: Int) {
      * Written so that no timestamp in a damaged or hand-edited file can overflow. An entry deleted while the
      * device clock was reset (before [EARLIEST_DELETED_AT]) never counts as expired; see [withPlausibleTime].
      */
-    fun isExpired(item: TrashedNote, now: Long): Boolean =
-        item.deletedAt >= EARLIEST_DELETED_AT && item.deletedAt <= now - retentionMillis
+    fun isExpired(item: TrashedNote, now: Long): Boolean {
+        val anchor = item.retentionAnchorAt ?: item.deletedAt
+        return now >= EARLIEST_DELETED_AT && anchor >= EARLIEST_DELETED_AT &&
+            anchor <= now - retentionMillis
+    }
 
     /**
      * Whole days left before automatic removal, rounded up; 0 once due. Never more than [retentionDays]:
@@ -78,9 +127,11 @@ class NotesTrash(storage: NotesStorage, val retentionDays: Int) {
      * the full period.
      */
     fun remainingDays(item: TrashedNote, now: Long): Int {
+        if (retentionDeferred || now < EARLIEST_DELETED_AT) return retentionDays
         if (isExpired(item, now)) return 0
-        if (item.deletedAt >= now || item.deletedAt < EARLIEST_DELETED_AT) return retentionDays
-        val left = retentionMillis - (now - item.deletedAt)
+        val anchor = item.retentionAnchorAt ?: item.deletedAt
+        if (anchor >= now || anchor < EARLIEST_DELETED_AT) return retentionDays
+        val left = retentionMillis - (now - anchor)
         return ((left + DAY_MILLIS - 1) / DAY_MILLIS).toInt().coerceIn(1, retentionDays)
     }
 
@@ -91,7 +142,41 @@ class NotesTrash(storage: NotesStorage, val retentionDays: Int) {
      * them back could expire them early.
      */
     internal fun withPlausibleTime(item: TrashedNote, now: Long): TrashedNote =
-        if (item.deletedAt < EARLIEST_DELETED_AT && now >= EARLIEST_DELETED_AT) item.copy(deletedAt = now) else item
+        if (item.deletedAt < EARLIEST_DELETED_AT && now >= EARLIEST_DELETED_AT)
+            item.copy(deletedAt = now, retentionAnchorAt = now) else item
+
+    /**
+     * An offline app cannot distinguish a large wall-clock jump during downtime from real elapsed time.
+     * Prefer keeping deleted notes longer: re-anchor on a backward jump, an implausible date, an
+     * unexplained gap over seven days across sessions, or a five-minute wall/monotonic discrepancy.
+     * Existing v1 trash without a clock record is also retained for a fresh period. The anomaly remains
+     * pending until the transformed items and clock record commit together.
+     */
+    internal fun planClock(now: Long): TrashClockPlan {
+        val elapsed = elapsedClock()
+        val prior = sample
+        val plausible = now >= EARLIEST_DELETED_AT
+        val sessionJump = prior?.let { (wall, mono) ->
+            !plausible || wall < EARLIEST_DELETED_AT || elapsed < mono ||
+                abs((now.toDouble() - wall.toDouble()) - (elapsed.toDouble() - mono.toDouble())) > CLOCK_SKEW_MILLIS
+        } ?: false
+        val persisted = lastSeenAt
+        val restartJump = prior == null && if (persisted == null) items.isNotEmpty() else
+            persisted < EARLIEST_DELETED_AT || now < persisted ||
+                now.toDouble() - persisted.toDouble() > MAX_UNOBSERVED_GAP_MILLIS
+        val suspect = !plausible || sessionJump || restartJump || clockSuspended || pendingClockAnomaly
+        if (suspect) pendingClockAnomaly = true
+        sample = now to elapsed
+        val dated = when {
+            !plausible -> items
+            suspect -> items.map { withPlausibleTime(it, now).copy(retentionAnchorAt = now) }
+            else -> items.map { withPlausibleTime(it, now) }
+        }
+        val seen = if (plausible) now else persisted
+        val suspended = !plausible
+        return TrashClockPlan(dated, seen, suspended, plausible && !suspect,
+            seen != lastSeenAt || suspended != clockSuspended)
+    }
 
     /**
      * The user chose to give up an unreadable trash file: it is replaced by an empty trash so deleting works
@@ -100,12 +185,16 @@ class NotesTrash(storage: NotesStorage, val retentionDays: Int) {
     fun discardUnreadable(): Boolean {
         if (!loadFailed) return true
         if (storage.writeUncertain) return false
-        // Reload the raw bytes first if the initial read itself failed. A confirmed reset
-        // may replace a readable but invalid file, not an unverified I/O failure.
+        // A transient I/O failure may have cleared; never reset a now-readable valid file.
+        if (reload()) return false
         try { storage.read() } catch (_: Exception) { return false }
         return try {
             storage.write(NoteJson.json.encodeToString(TrashFile(FILE_VERSION, emptyList())))
             items = emptyList()
+            lastSeenAt = null
+            clockSuspended = false
+            sample = null
+            pendingClockAnomaly = false
             loadFailed = false
             true
         } catch (_: Exception) {
@@ -115,11 +204,16 @@ class NotesTrash(storage: NotesStorage, val retentionDays: Int) {
     }
 
     /** Writes [candidate]; in-memory items change only after a successful write. */
-    internal fun persist(candidate: List<TrashedNote>): Boolean {
+    internal fun persist(candidate: List<TrashedNote>, clock: TrashClockPlan? = null): Boolean {
         if (loadFailed) return false
+        val seen = if (clock != null) clock.seenAt else lastSeenAt
+        val suspended = clock?.suspended ?: clockSuspended
         return try {
-            storage.write(NoteJson.json.encodeToString(TrashFile(FILE_VERSION, candidate)))
+            storage.write(NoteJson.json.encodeToString(TrashFile(FILE_VERSION, candidate, seen, suspended)))
             items = candidate
+            lastSeenAt = seen
+            clockSuspended = suspended
+            if (clock != null) pendingClockAnomaly = false
             true
         } catch (_: Exception) {
             if (storage.writeUncertain) loadFailed = true
@@ -127,7 +221,7 @@ class NotesTrash(storage: NotesStorage, val retentionDays: Int) {
         }
     }
 
-    private fun parse(content: String): List<TrashedNote> {
+    private fun parse(content: String): TrashFile {
         val root = NoteJson.requireObject(NoteJson.json.parseToJsonElement(content), "trash file")
         NoteJson.requireSupportedVersion(root, FILE_VERSION)
         val parsed = NoteJson.requireArray(root["items"], "trash items").map { element ->
@@ -138,10 +232,18 @@ class NotesTrash(storage: NotesStorage, val retentionDays: Int) {
                 note = NoteJson.parseNote(item["note"] ?: throw IllegalArgumentException("Missing note")),
                 deletedAt = NoteJson.requireTimestamp(item, "deletedAt"),
                 restoredAs = if (restoredAs == null || restoredAs is JsonNull) null else NoteJson.requireString(item, "restoredAs"),
+                retentionAnchorAt = item["retentionAnchorAt"]?.takeUnless { it is JsonNull }
+                    ?.let { NoteJson.requireTimestamp(item, "retentionAnchorAt") },
             )
         }
         require(parsed.map { it.trashId }.toSet().size == parsed.size) { "Duplicate trash ids" }
-        return parsed
+        val seen = root["lastSeenAt"]?.takeUnless { it is JsonNull }
+            ?.let { NoteJson.requireTimestamp(root, "lastSeenAt") }
+        val suspended = root["clockSuspended"]?.let {
+            require(it is JsonPrimitive && !it.isString && it.booleanOrNull != null) { "Invalid clockSuspended" }
+            it.booleanOrNull == true
+        } ?: false
+        return TrashFile(FILE_VERSION, parsed, seen, suspended)
     }
 
     companion object {
@@ -151,6 +253,8 @@ class NotesTrash(storage: NotesStorage, val retentionDays: Int) {
         /** 2020-01-01T00:00:00Z. The app did not exist before, so an earlier deletion time is a reset clock. */
         const val EARLIEST_DELETED_AT = 1_577_836_800_000L
         private const val MAX_RETENTION_DAYS = 3650
+        private const val CLOCK_SKEW_MILLIS = 5 * 60 * 1_000L
+        private const val MAX_UNOBSERVED_GAP_MILLIS = 7 * DAY_MILLIS
         private const val FILE_VERSION = 1
     }
 }

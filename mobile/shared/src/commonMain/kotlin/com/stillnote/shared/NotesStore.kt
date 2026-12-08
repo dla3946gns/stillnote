@@ -391,7 +391,7 @@ class NotesStore(storage: NotesStorage, private val trash: NotesTrash?) {
     }
 
     fun trashRemainingDays(item: TrashedNote): Int =
-        trash?.remainingDays(item, Clock.System.now().toEpochMilliseconds()) ?: 0
+        trash?.let { it.remainingDays(item, it.now()) } ?: 0
 
     fun importBackup(content: String) {
         if (!canWrite()) return
@@ -493,14 +493,15 @@ class NotesStore(storage: NotesStorage, private val trash: NotesTrash?) {
             message = "휴지통을 읽을 수 없어 메모를 삭제하지 않았어요."
             return null
         }
-        val now = Clock.System.now().toEpochMilliseconds()
+        val now = bin.now()
+        val clock = bin.planClock(now)
         // restoredAs = the note's own id: while the note is still in the list (the notes write failed or was
         // interrupted) the entry is a leftover. Leftovers of this very note are replaced by the new entry.
         val item = TrashedNote(Uuid.random().toString(), note, now, restoredAs = note.id)
         val replaced = leftoverTrashIds(bin.items).filterTo(HashSet()) { id ->
             bin.items.any { it.trashId == id && (it.note.id == note.id || it.restoredAs == note.id) }
         }
-        if (!bin.persist(bin.items.filter { it.trashId !in replaced } + item)) {
+        if (!bin.persist(clock.items.filter { it.trashId !in replaced } + item, clock)) {
             message = "메모를 휴지통으로 옮기지 못했어요. 다시 시도해 주세요."
             return null
         }
@@ -573,13 +574,14 @@ class NotesStore(storage: NotesStorage, private val trash: NotesTrash?) {
     private fun cleanUpTrash(): Int? {
         val bin = trash ?: return null
         if (loadFailed || storage.writeUncertain || bin.loadFailed) return null
-        val now = Clock.System.now().toEpochMilliseconds()
+        val now = bin.now()
+        val clock = bin.planClock(now)
         val leftovers = leftoverTrashIds(bin.items)
-        val dated = bin.items.map { bin.withPlausibleTime(it, now) }
-        val kept = dated.filter { !bin.isExpired(it, now) && it.trashId !in leftovers }
-        if (kept == bin.items) return null
-        val expired = dated.count { bin.isExpired(it, now) && it.trashId !in leftovers }
-        if (!bin.persist(kept)) return null
+        val dated = clock.items
+        val kept = dated.filter { !(clock.expiryAllowed && bin.isExpired(it, now)) && it.trashId !in leftovers }
+        if (kept == bin.items && !(bin.items.isNotEmpty() && clock.metadataChanged)) return null
+        val expired = if (clock.expiryAllowed) dated.count { bin.isExpired(it, now) && it.trashId !in leftovers } else 0
+        if (!bin.persist(kept, clock)) return null
         if (deletedTrashId != null && kept.none { it.trashId == deletedTrashId }) {
             deletedNote = null
             deletedTrashId = null

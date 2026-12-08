@@ -26,7 +26,8 @@ class NotesTrashTest {
     private fun noteKeysOnDisk(): Set<Set<String>> =
         (Json.parseToJsonElement(notesFile.data!!) as JsonArray).map { (it as JsonObject).keys }.toSet()
 
-    private fun trashJson(vararg items: String) = """{"version":1,"items":[${items.joinToString(",")}]}"""
+    private fun trashJson(vararg items: String) =
+        """{"version":1,"items":[${items.joinToString(",")}],"lastSeenAt":${now()}}"""
 
     private fun trashItem(trashId: String, noteId: String, title: String, deletedAt: Long) =
         """{"trashId":"$trashId","note":{"id":"$noteId","title":"$title","body":"본문",""" +
@@ -38,6 +39,91 @@ class NotesTrashTest {
     private fun NotesStore.timesShown(title: String, body: String) =
         state.notes.count { it.title == title && it.body == body } +
             state.trashedNotes.count { it.note.title == title && it.note.body == body }
+
+    @Test
+    fun processDeathAfterEachDeleteWriteKeepsExactlyOneCopy() {
+        forEveryCrashPoint { k ->
+            val disk = FakeDisk()
+            val notes = disk.file()
+            val trash = disk.file()
+            val app = NotesStore(notes, NotesTrash(trash))
+            app.saveNew("synthetic", "body").let { id ->
+                val died = disk.crashingAfter(k) { app.deleteNote(id) }
+                val restarted = NotesStore(notes, NotesTrash(trash))
+                assertEquals(1, restarted.timesShown("synthetic", "body"))
+                died
+            }
+        }
+    }
+
+    @Test
+    fun clockRollbackThenCorrectionNeverPurgesRecentlyDeletedNote() {
+        val wall = FakeClock()
+        val elapsed = FakeClock(0)
+        val bin = NotesTrash(trashFile, 30, { wall.now }, { elapsed.now })
+        val app = NotesStore(notesFile, bin)
+        val id = app.saveNew("synthetic", "body")
+        wall.advance(-60 * NotesTrash.DAY_MILLIS)
+        app.deleteNote(id)
+        wall.advance(60 * NotesTrash.DAY_MILLIS)
+        elapsed.advance(1_000)
+        assertEquals(0, app.purgeExpiredTrash())
+        assertEquals(id, app.state.trashedNotes.single().note.id)
+        assertEquals(30, app.trashRemainingDays(app.state.trashedNotes.single()))
+    }
+
+    @Test
+    fun forwardWallJumpWithoutElapsedTimeDefersExpiry() {
+        val wall = FakeClock()
+        val elapsed = FakeClock(0)
+        val app = NotesStore(notesFile, NotesTrash(trashFile, 30, { wall.now }, { elapsed.now }))
+        val id = app.saveNew("synthetic", "body")
+        app.deleteNote(id)
+        wall.advance(31 * NotesTrash.DAY_MILLIS)
+        elapsed.advance(1_000)
+        assertEquals(0, app.purgeExpiredTrash())
+        assertEquals(id, app.state.trashedNotes.single().note.id)
+        val restarted = NotesStore(notesFile, NotesTrash(trashFile, 30, { wall.now }, { 0 }))
+        assertEquals(id, restarted.state.trashedNotes.single().note.id)
+    }
+
+    @Test
+    fun unverifiedLongGapAcrossRestartDefersExpiry() {
+        val wall = FakeClock()
+        val app = NotesStore(notesFile, NotesTrash(trashFile, 30, { wall.now }, { 0 }))
+        val id = app.saveNew("synthetic", "body")
+        app.deleteNote(id)
+        wall.advance(31 * NotesTrash.DAY_MILLIS)
+        val restarted = NotesStore(notesFile, NotesTrash(trashFile, 30, { wall.now }, { 0 }))
+        assertEquals(id, restarted.state.trashedNotes.single().note.id)
+        assertEquals(30, restarted.trashRemainingDays(restarted.state.trashedNotes.single()))
+    }
+
+    @Test
+    fun trustedElapsedRetentionPurgesAndDisablesUndo() {
+        val wall = FakeClock()
+        val elapsed = FakeClock(0)
+        val app = NotesStore(notesFile, NotesTrash(trashFile, 30, { wall.now }, { elapsed.now }))
+        val id = app.saveNew("synthetic", "body")
+        app.deleteNote(id)
+        assertTrue(app.state.canUndoDelete)
+        wall.advance(30 * NotesTrash.DAY_MILLIS)
+        elapsed.advance(30 * NotesTrash.DAY_MILLIS)
+        assertEquals(1, app.purgeExpiredTrash())
+        assertFalse(app.state.canUndoDelete)
+        app.undoDelete()
+        assertTrue(app.state.notes.isEmpty())
+    }
+
+    @Test
+    fun legacyTrashWithoutClockRecordIsRetainedConservatively() {
+        val wall = FakeClock()
+        val old = trashItem("t-old", "n-old", "legacy", wall.now - 40 * NotesTrash.DAY_MILLIS)
+        trashFile.data = """{"version":1,"items":[$old]}"""
+        val app = NotesStore(notesFile, NotesTrash(trashFile, 30, { wall.now }, { 0 }))
+        assertEquals("n-old", app.state.trashedNotes.single().note.id)
+        assertEquals(30, app.trashRemainingDays(app.state.trashedNotes.single()))
+    }
 
     @Test
     fun committedDeleteReportedAsFailureIsVerifiedBeforeHousekeeping() {
@@ -727,6 +813,9 @@ class NotesTrashTest {
         assertTrue(store.state.loadFailed)
         assertEquals(old, trashFile.data)
         assertFalse(store.restoreFromTrash("t-old"))
+        assertFalse(store.deleteFromTrash("t-old"))
+        assertFalse(store.emptyTrash())
+        assertEquals(old, trashFile.data)
     }
 
     @Test
