@@ -39,6 +39,8 @@ private data class TrashFile(
     val items: List<TrashedNote>,
     @EncodeDefault(EncodeDefault.Mode.NEVER) val lastSeenAt: Long? = null,
     @EncodeDefault(EncodeDefault.Mode.NEVER) val clockSuspended: Boolean = false,
+    // Always encode false: older suspended files without this field require conservative migration.
+    val rollbackPending: Boolean = false,
     @EncodeDefault(EncodeDefault.Mode.NEVER) val bootSession: String? = null,
     @EncodeDefault(EncodeDefault.Mode.NEVER) val bootElapsedMillis: Long? = null,
 )
@@ -47,6 +49,7 @@ internal data class TrashClockPlan(
     val items: List<TrashedNote>,
     val seenAt: Long?,
     val suspended: Boolean,
+    val rollbackPending: Boolean,
     val expiryAllowed: Boolean,
     val metadataChanged: Boolean,
     val sample: Pair<Long, Long>,
@@ -93,6 +96,7 @@ class NotesTrash internal constructor(
 
     private var lastSeenAt: Long? = null
     private var clockSuspended = false
+    private var rollbackPending = false
     private var sample: Pair<Long, Long>? = null
     private var pendingClockAnomaly = false
     private var lastBoot: TrashElapsedReading? = null
@@ -128,6 +132,7 @@ class NotesTrash internal constructor(
         items = loaded.items
         lastSeenAt = loaded.lastSeenAt
         clockSuspended = loaded.clockSuspended
+        rollbackPending = loaded.rollbackPending
         lastBoot = loaded.bootSession?.let { session -> loaded.bootElapsedMillis?.let { TrashElapsedReading(session, it) } }
         sample = null
         pendingClockAnomaly = false
@@ -192,15 +197,18 @@ class NotesTrash internal constructor(
         val wallDelta = persisted?.let { now.toDouble() - it.toDouble() }
         val sameBoot = boot != null && savedBoot != null && boot.bootSession == savedBoot.bootSession
         val proofDelta = when {
-            prior != null && persisted == prior.first -> elapsed.toDouble() - prior.second.toDouble()
             sameBoot -> boot!!.elapsedMillis.toDouble() - savedBoot!!.elapsedMillis.toDouble()
+            prior != null && persisted == prior.first -> elapsed.toDouble() - prior.second.toDouble()
             else -> null
         }
         val trustedProof = proofDelta != null && wallDelta != null && proofDelta >= 0 &&
             wallDelta >= 0 && abs(wallDelta - proofDelta) <= CLOCK_SKEW_MILLIS
         val boundedFallback = proofDelta == null && wallDelta != null &&
             wallDelta in 0.0..MAX_UNOBSERVED_GAP_MILLIS.toDouble()
-        val usable = plausible && !belowLastSeen && persisted != null &&
+        // A deletion while the wall clock was behind the retained observation must never
+        // inherit time from before that deletion when the clock later catches up.
+        val recoveringRollback = rollbackPending && plausible && !belowLastSeen
+        val usable = plausible && !belowLastSeen && !recoveringRollback && persisted != null &&
             persisted >= EARLIEST_DELETED_AT && (trustedProof || boundedFallback)
         // Never credit more than either clock's elapsed time when there is independent evidence.
         // A failed write leaves the durable observation unchanged, so recomputation is safe.
@@ -223,14 +231,15 @@ class NotesTrash internal constructor(
         }
         val suspect = !plausible || belowLastSeen || (!usable && items.isNotEmpty())
         val suspended = suspect || ((clockSuspended || pendingClockAnomaly) && credit == 0L)
+        val nextRollback = belowLastSeen || !plausible || (rollbackPending && !recoveringRollback)
         if (suspect) pendingClockAnomaly = true
         val seen = if (plausible && !belowLastSeen) now else persisted
         val nextBoot = if (seen == now) boot else savedBoot
         // If wall time was retained on rollback, do not pair the retained wall observation with a new
         // monotonic reading. The next interval can only use a matching durable observation.
         val nextSample = if (seen == now) now to elapsed else prior ?: (Long.MIN_VALUE to elapsed)
-        return TrashClockPlan(dated, seen, suspended, usable && !suspended,
-            seen != lastSeenAt || suspended != clockSuspended || nextBoot != lastBoot,
+        return TrashClockPlan(dated, seen, suspended, nextRollback, usable && !suspended,
+            seen != lastSeenAt || suspended != clockSuspended || nextRollback != rollbackPending || nextBoot != lastBoot,
             nextSample, nextBoot)
     }
 
@@ -253,6 +262,7 @@ class NotesTrash internal constructor(
             items = emptyList()
             lastSeenAt = null
             clockSuspended = false
+            rollbackPending = false
             lastBoot = null
             sample = null
             pendingClockAnomaly = false
@@ -270,12 +280,14 @@ class NotesTrash internal constructor(
         val seen = if (clock != null) clock.seenAt else lastSeenAt
         val suspended = clock?.suspended ?: clockSuspended
         val boot = if (clock != null) clock.boot else lastBoot
+        val rollback = clock?.rollbackPending ?: rollbackPending
         return try {
             storage.write(NoteJson.json.encodeToString(TrashFile(FILE_VERSION, candidate, seen, suspended,
-                boot?.bootSession, boot?.elapsedMillis)))
+                rollback, boot?.bootSession, boot?.elapsedMillis)))
             items = candidate
             lastSeenAt = seen
             clockSuspended = suspended
+            rollbackPending = rollback
             lastBoot = boot
             if (clock != null) {
                 sample = clock.sample
@@ -312,11 +324,15 @@ class NotesTrash internal constructor(
             require(it is JsonPrimitive && !it.isString && it.booleanOrNull != null) { "Invalid clockSuspended" }
             it.booleanOrNull == true
         } ?: false
+        val rollback = root["rollbackPending"]?.let {
+            require(it is JsonPrimitive && !it.isString && it.booleanOrNull != null) { "Invalid rollbackPending" }
+            it.booleanOrNull == true
+        } ?: suspended // old suspended files are conservatively treated as recovering a rollback
         val boot = root["bootSession"]?.takeUnless { it is JsonNull }?.let { NoteJson.requireString(root, "bootSession") }
         val elapsed = root["bootElapsedMillis"]?.takeUnless { it is JsonNull }?.let { NoteJson.requireTimestamp(root, "bootElapsedMillis") }
         require((boot == null) == (elapsed == null) && (boot == null || boot.isNotBlank()) &&
             (elapsed == null || elapsed >= 0)) { "Invalid boot observation" }
-        return TrashFile(FILE_VERSION, parsed, seen, suspended, boot, elapsed)
+        return TrashFile(FILE_VERSION, parsed, seen, suspended, rollback, boot, elapsed)
     }
 
     companion object {

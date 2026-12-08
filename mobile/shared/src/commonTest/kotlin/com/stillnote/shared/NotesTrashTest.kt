@@ -187,6 +187,30 @@ class NotesTrashTest {
     }
 
     @Test
+    fun deletionDuringRollbackCannotInheritPreDeletionElapsedTime() {
+        val wall = FakeClock()
+        val uptime = FakeClock(0)
+        val evidence = TrashElapsedClock { TrashElapsedReading("synthetic-boot", uptime.now) }
+        fun reopen() = NotesStore(notesFile, NotesTrash(trashFile, 30, { wall.now }, { 0 }, evidence))
+        var app = reopen()
+        val base = wall.now
+        app.saveNew("first", "body").let { app.deleteNote(it) }
+        // More than a retention period actually elapses, but the clock is then reset.
+        uptime.advance(40 * NotesTrash.DAY_MILLIS)
+        wall.now = base - 2 * NotesTrash.DAY_MILLIS
+        app = reopen()
+        val fresh = app.saveNew("fresh", "body")
+        app.deleteNote(fresh)
+        // Correcting the wall clock must not give the fresh deletion all 40 old days.
+        wall.now = base + 40 * NotesTrash.DAY_MILLIS
+        app = reopen()
+        val item = app.state.trashedNotes.single { it.note.id == fresh }
+        assertEquals(30, app.trashRemainingDays(item))
+        assertTrue(app.state.trashRetentionDeferred)
+        assertEquals(0, app.purgeExpiredTrash())
+    }
+
+    @Test
     fun failedClockWriteDoesNotDoubleCredit() {
         val wall = FakeClock()
         val elapsed = FakeClock(0)
