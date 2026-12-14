@@ -9,8 +9,6 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
-import androidx.compose.foundation.selection.selectable
-import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
@@ -47,7 +45,6 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.semantics.LiveRegionMode
-import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.selected
@@ -427,7 +424,7 @@ private fun StorageBanner(message: String, action: String, onAction: () -> Unit)
     }
 }
 
-private enum class NotesDestination(val label: String, val icon: Int) {
+internal enum class NotesDestination(val label: String, val icon: Int) {
     Home("홈", R.drawable.ic_notes_home),
     Search("검색", R.drawable.ic_note_search),
     Settings("설정", R.drawable.ic_notes_settings)
@@ -530,44 +527,17 @@ private fun NotesList(
         // Reserve real space rather than overlaying either control.
         messagePanel()
         if (!WindowInsets.isImeVisible) {
-            val colors = MaterialTheme.colorScheme
-            Surface(
-                modifier = Modifier.align(Alignment.CenterHorizontally)
-                    .padding(horizontal = 12.dp, vertical = 6.dp)
-                    .widthIn(max = 420.dp).fillMaxWidth().testTag("notes-bottom-bar"),
-                shape = CircleShape,
-                color = colors.surface,
-                border = BorderStroke(1.dp, colors.outlineVariant),
-                shadowElevation = 2.dp
-            ) {
-                Row(Modifier.selectableGroup().padding(4.dp)) {
-                    NotesDestination.entries.forEach { page ->
-                        val active = destination == page
-                        Column(
-                            modifier = Modifier.weight(1f).clip(CircleShape)
-                                .selectable(selected = active, role = Role.Tab, onClick = {
-                                    if (!active) {
-                                        focusSearchOnEntry = page == NotesDestination.Search
-                                        onNavigate(page)
-                                    }
-                                }).heightIn(min = 52.dp).padding(vertical = 4.dp),
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.Center
-                        ) {
-                            val tint = if (active) colors.primary else colors.onSurfaceVariant
-                            Box(
-                                Modifier.width(54.dp).height(28.dp).clip(CircleShape)
-                                    .background(if (active) colors.primaryContainer else Color.Transparent),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Icon(painterResource(page.icon), contentDescription = null,
-                                    tint = if (active) colors.onPrimaryContainer else tint)
-                            }
-                            Text(page.label, color = tint, style = MaterialTheme.typography.labelSmall)
-                        }
+            NotesBottomBar(
+                destination = destination,
+                onNavigate = { page ->
+                    if (destination != page) {
+                        focusSearchOnEntry = page == NotesDestination.Search
+                        onNavigate(page)
                     }
-                }
-            }
+                },
+                modifier = Modifier.align(Alignment.CenterHorizontally)
+                    .padding(horizontal = 16.dp, vertical = 8.dp)
+            )
         }
     }
 }
